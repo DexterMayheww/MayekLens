@@ -128,12 +128,19 @@ class ZeroInitTPSRectifier(nn.Module):
             reg_loss = (delta ** 2).mean() + 2.0 * mono_penalty
 
             zeros = torch.zeros((b, 3, 2), device=x.device, dtype=torch.float32)
-            y_target = torch.cat([c_pred, zeros], dim=1)  # [B, K+3, 2]
-            tps_params = torch.matmul(self.inv_delta_c.unsqueeze(0), y_target)  # [B, K+3, 2]
+            # Residual TPS formulation: warp displacement from `delta` added onto exact identity grid.
+            # Guarantees exact identity (atol < 1e-6) whenever delta == 0, even with ridge regularization.
+            y_delta = torch.cat([delta, zeros], dim=1)  # [B, K+3, 2]
+            tps_params = torch.matmul(self.inv_delta_c.unsqueeze(0), y_delta)  # [B, K+3, 2]
 
             p_basis = self._build_grid_basis(h, w, x.device)  # [H*W, K+3]
-            sampling_grid = torch.matmul(p_basis.unsqueeze(0), tps_params)  # [B, H*W, 2]
-            sampling_grid = sampling_grid.view(b, h, w, 2)
+            grid_offset = torch.matmul(p_basis.unsqueeze(0), tps_params).view(b, h, w, 2)
+
+            ys = torch.linspace(-1.0, 1.0, h, device=x.device, dtype=torch.float32)
+            xs = torch.linspace(-1.0, 1.0, w, device=x.device, dtype=torch.float32)
+            gy, gx = torch.meshgrid(ys, xs, indexing="ij")
+            id_grid = torch.stack([gx, gy], dim=-1).unsqueeze(0)  # [1, H, W, 2]
+            sampling_grid = id_grid + grid_offset
 
             rectified = F.grid_sample(
                 x_f32,

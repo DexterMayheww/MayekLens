@@ -79,7 +79,7 @@ def test_fast_ctc_and_ultra_refine_inference_and_loss_backward():
     b1, c1, m1 = vocab.encode_slots("ꯏꯝꯐꯥꯜ")
     seq_ids = torch.tensor(
         [
-            [BOS_ID] + ids0 + [EOS_ID, 1, 1],
+            [BOS_ID] + ids0 + [EOS_ID, 1],
             [BOS_ID] + ids1 + [EOS_ID],
         ],
         dtype=torch.long,
