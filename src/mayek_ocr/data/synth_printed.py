@@ -43,9 +43,90 @@ DEFAULT_FONT_URLS: Dict[str, str] = {
     ),
 }
 
+from mayek_ocr.unicode_grammar import NATIVE_56_SET
+
 DOMAIN_CLEAN = 0
 DOMAIN_TEXTBOOK = 1
 DOMAIN_SIGNBOARD = 2
+
+FALLBACK_LATIN_FONTS: Tuple[str, ...] = (
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "C:/Windows/Fonts/segoeui.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+)
+
+
+def _find_latin_fallback_font() -> Optional[Path]:
+    for cand in FALLBACK_LATIN_FONTS:
+        p = Path(cand)
+        if p.exists():
+            return p
+    return None
+
+
+def _split_script_runs(text: str) -> List[Tuple[str, bool]]:
+    """Split text into contiguous (segment, is_mtei) runs so HarfBuzz shapes full Meetei Mayek
+    clusters while ASCII punctuation/digits render cleanly via a Latin fallback font (zero tofu)."""
+    runs: List[Tuple[str, bool]] = []
+    if not text:
+        return runs
+    buf: List[str] = []
+    cur_mtei = text[0] in NATIVE_56_SET or text[0] == " "
+    for ch in text:
+        is_m = (ch in NATIVE_56_SET) or (ch == " " and cur_mtei)
+        if is_m != cur_mtei and buf:
+            runs.append(("".join(buf), cur_mtei))
+            buf = [ch]
+            cur_mtei = is_m
+        else:
+            buf.append(ch)
+    if buf:
+        runs.append(("".join(buf), cur_mtei))
+    return runs
+
+
+def _measure_and_draw_runs(
+    runs: List[Tuple[str, bool]],
+    mtei_font: ImageFont.FreeTypeFont,
+    latin_font: Optional[ImageFont.FreeTypeFont],
+    bg_rgb: Tuple[int, int, int],
+    fg_rgb: Tuple[int, int, int],
+    pad_x: int,
+    pad_top: int,
+    pad_bot: int,
+) -> Image.Image:
+    """Measure and render mixed Meetei Mayek + ASCII runs aligned on a shared baseline."""
+    dummy = Image.new("RGB", (32, 32), bg_rgb)
+    dd = ImageDraw.Draw(dummy)
+
+    seg_advances: List[float] = []
+    min_y, max_y = 0, 0
+    total_w = 0.0
+    for seg, is_mtei in runs:
+        fnt = mtei_font if (is_mtei or latin_font is None) else latin_font
+        bb = dd.textbbox((0, 0), seg, font=fnt, anchor="ls")
+        min_y = min(min_y, bb[1])
+        max_y = max(max_y, bb[3])
+        adv = max(float(dd.textlength(seg, font=fnt)), float(bb[2] - bb[0]))
+        seg_advances.append(adv)
+        total_w += adv
+
+    tw = max(8, int(round(total_w)))
+    th = max(8, max_y - min_y)
+    cw = tw + 2 * pad_x
+    ch = th + pad_top + pad_bot
+    baseline_y = pad_top - min_y
+
+    canvas = Image.new("RGB", (cw, ch), bg_rgb)
+    draw = ImageDraw.Draw(canvas)
+    cursor_x = float(pad_x)
+    for (seg, is_mtei), adv in zip(runs, seg_advances):
+        fnt = mtei_font if (is_mtei or latin_font is None) else latin_font
+        draw.text((cursor_x, baseline_y), seg, font=fnt, fill=fg_rgb, anchor="ls")
+        cursor_x += adv
+    return canvas
 
 
 def ensure_fonts(fonts_dir: Path, extra_fonts_dir: Optional[Path] = None) -> List[Path]:
@@ -132,6 +213,14 @@ def render_synthetic_line(
         font_cache[key] = _load_font(font_path, font_size)
     font = font_cache[key]
 
+    latin_path = _find_latin_fallback_font()
+    latin_font: Optional[ImageFont.FreeTypeFont] = None
+    if latin_path is not None:
+        lkey = (str(latin_path), font_size)
+        if lkey not in font_cache:
+            font_cache[lkey] = _load_font(latin_path, font_size)
+        latin_font = font_cache[lkey]
+
     # Pick realistic foreground/background palette by domain profile
     if profile == "clean_print":
         domain_id = DOMAIN_CLEAN
@@ -166,41 +255,39 @@ def render_synthetic_line(
         bg_rgb = tuple(int(np.clip(c + rng.randint(-15, 15), 0, 255)) for c in bg_rgb)
         fg_rgb = tuple(int(np.clip(c + rng.randint(-15, 15), 0, 255)) for c in fg_rgb)
 
-    # Measure exact shaped bounding box (including above/below Cheitap & Apun marks!)
-    dummy = Image.new("RGB", (16, 16), bg_rgb)
-    draw_dummy = ImageDraw.Draw(dummy)
-    bbox = draw_dummy.textbbox((0, 0), text, font=font)
-    tw = max(8, bbox[2] - bbox[0])
-    th = max(8, bbox[3] - bbox[1])
-
-    pad_x = rng.randint(10, 20)
-    pad_top = rng.randint(8, 16)
-    pad_bot = rng.randint(8, 16)
-    cw = tw + 2 * pad_x
-    ch = th + pad_top + pad_bot
-
-    canvas = Image.new("RGB", (cw, ch), bg_rgb)
-    draw = ImageDraw.Draw(canvas)
-    draw.text((pad_x - bbox[0], pad_top - bbox[1]), text, font=font, fill=fg_rgb)
+    # Render script-segmented runs (NotoSansMeeteiMayek via HarfBuzz + Latin fallback for ASCII digits/punct -> zero tofu!)
+    pad_x = rng.randint(12, 22)
+    pad_top = rng.randint(12, 20)
+    pad_bot = rng.randint(12, 20)
+    runs = _split_script_runs(text)
+    canvas = _measure_and_draw_runs(
+        runs=runs,
+        mtei_font=font,
+        latin_font=latin_font,
+        bg_rgb=bg_rgb,
+        fg_rgb=fg_rgb,
+        pad_x=pad_x,
+        pad_top=pad_top,
+        pad_bot=pad_bot,
+    )
 
     arr = np.array(canvas)
 
-    # Domain-specific camera & surface degradations
+    # Apply perspective tilt BEFORE lighting gradient so border edges blend seamlessly (no wedge seam)
     if profile == "textbook_photo":
-        # Subtle paper grain
-        noise = np.random.normal(0, rng.uniform(2.0, 7.0), arr.shape).astype(np.float32)
+        if rng.random() < 0.60:
+            arr = _apply_perspective_tilt(arr, rng, max_frac=rng.uniform(0.02, 0.07))
+        noise = np.random.normal(0, rng.uniform(2.0, 6.5), arr.shape).astype(np.float32)
         arr = np.clip(arr.astype(np.float32) + noise, 0, 255).astype(np.uint8)
         if rng.random() < 0.75:
-            arr = _apply_lighting_gradient(arr, rng, strength=rng.uniform(0.12, 0.30))
-        if rng.random() < 0.65:
-            arr = _apply_perspective_tilt(arr, rng, max_frac=rng.uniform(0.02, 0.08))
+            arr = _apply_lighting_gradient(arr, rng, strength=rng.uniform(0.12, 0.28))
     elif profile == "signboard_wild":
-        noise = np.random.normal(0, rng.uniform(4.0, 12.0), arr.shape).astype(np.float32)
+        if rng.random() < 0.80:
+            arr = _apply_perspective_tilt(arr, rng, max_frac=rng.uniform(0.03, 0.11))
+        noise = np.random.normal(0, rng.uniform(4.0, 10.0), arr.shape).astype(np.float32)
         arr = np.clip(arr.astype(np.float32) + noise, 0, 255).astype(np.uint8)
         if rng.random() < 0.85:
-            arr = _apply_lighting_gradient(arr, rng, strength=rng.uniform(0.18, 0.38))
-        if rng.random() < 0.85:
-            arr = _apply_perspective_tilt(arr, rng, max_frac=rng.uniform(0.04, 0.14))
+            arr = _apply_lighting_gradient(arr, rng, strength=rng.uniform(0.18, 0.35))
 
     pil_img = Image.fromarray(arr)
 
@@ -210,8 +297,8 @@ def render_synthetic_line(
     pil_img = pil_img.resize((new_w, target_height), resample=Image.Resampling.BICUBIC)
 
     if profile != "clean_print":
-        if rng.random() < 0.40:
-            pil_img = pil_img.filter(ImageFilter.GaussianBlur(radius=rng.uniform(0.3, 1.1)))
+        if rng.random() < 0.35:
+            pil_img = pil_img.filter(ImageFilter.GaussianBlur(radius=rng.uniform(0.25, 0.85)))
         if rng.random() < 0.65:
             pil_img = _apply_jpeg_compression(pil_img, quality=rng.randint(45, 88))
 
