@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mayek-ocr"
+version = "0.2.0"
+description = "MayekFormer-2D v2: Script-Native 2D Meetei Mayek OCR & Visual Translator (NIELIT Imphal)"
+readme = "IMPLEMENTATION_PLAN.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pymupdf>=1.24.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

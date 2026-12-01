@@ -1,0 +1,106 @@
+# Canonical Meetei Mayek Vocabulary & 3-Slot Orthographic Factorization
+# Unicode Block: Meetei Mayek (U+ABC0 - U+ABFF)
+
+special_tokens:
+  - "<blank>"   # 0: CTC blank
+  - "<pad>"     # 1: Sequence padding
+  - "<bos>"     # 2: Beginning of sequence (OrthoRefine-2D)
+  - "<eos>"     # 3: End of sequence (OrthoRefine-2D)
+  - "<mask>"    # 4: Masked refinement token (OrthoRefine-2D)
+
+# 1. Mapi Mayek — 27 Base Letters (18 indigenous + 9 Lom Iyek borrowed consonants)
+mapi_mayek:
+  - {code: "U+ABC0", char: "ꯀ", name: "Kok"}
+  - {code: "U+ABC1", char: "ꯁ", name: "Sam"}
+  - {code: "U+ABC2", char: "ꯂ", name: "Lai"}
+  - {code: "U+ABC3", char: "ꯃ", name: "Mit"}
+  - {code: "U+ABC4", char: "ꯄ", name: "Pa"}
+  - {code: "U+ABC5", char: "ꯅ", name: "Na"}
+  - {code: "U+ABC6", char: "ꯆ", name: "Chil"}
+  - {code: "U+ABC7", char: "ꯇ", name: "Til"}
+  - {code: "U+ABC8", char: "ꯈ", name: "Khou"}
+  - {code: "U+ABC9", char: "ꯉ", name: "Ngou"}
+  - {code: "U+ABCA", char: "ꯊ", name: "Thou"}
+  - {code: "U+ABCB", char: "ꯋ", name: "Wai"}
+  - {code: "U+ABCC", char: "ꯌ", name: "Yang"}
+  - {code: "U+ABCD", char: "ꯍ", name: "Huk"}
+  - {code: "U+ABCE", char: "ꯎ", name: "Un"}
+  - {code: "U+ABCF", char: "ꯏ", name: "I"}
+  - {code: "U+ABD0", char: "ꯐ", name: "Pham"}
+  - {code: "U+ABD1", char: "ꯑ", name: "Atiya"}
+  - {code: "U+ABD2", char: "ꯒ", name: "Gok"}
+  - {code: "U+ABD3", char: "ꯓ", name: "Jham"}
+  - {code: "U+ABD4", char: "ꯔ", name: "Rai"}
+  - {code: "U+ABD5", char: "ꯕ", name: "Ba"}
+  - {code: "U+ABD6", char: "ꯖ", name: "Jil"}
+  - {code: "U+ABD7", char: "ꯗ", name: "Dil"}
+  - {code: "U+ABD8", char: "ꯘ", name: "Ghou"}
+  - {code: "U+ABD9", char: "ꯙ", name: "Dhou"}
+  - {code: "U+ABDA", char: "ꯚ", name: "Bham"}
+
+# 2. Lonsum Mayek — 8 Final / Coda Consonants
+lonsum_mayek:
+  - {code: "U+ABDB", char: "ꯛ", name: "Kok Lonsum"}
+  - {code: "U+ABDC", char: "ꯜ", name: "Lai Lonsum"}
+  - {code: "U+ABDD", char: "ꯝ", name: "Mit Lonsum"}
+  - {code: "U+ABDE", char: "ꯞ", name: "Pa Lonsum"}
+  - {code: "U+ABDF", char: "ꯟ", name: "Na Lonsum"}
+  - {code: "U+ABE0", char: "ꯠ", name: "Til Lonsum"}
+  - {code: "U+ABE1", char: "ꯡ", name: "Ngou Lonsum"}
+  - {code: "U+ABE2", char: "ꯢ", name: "I Lonsum"}
+
+# 3. Cheitap Mayek — 8 Dependent Vowel Signs
+cheitap_mayek:
+  - {code: "U+ABE3", char: "ꯣ", name: "Onap", zone: "post_base"}
+  - {code: "U+ABE4", char: "ꯤ", name: "Inap", zone: "post_base"}
+  - {code: "U+ABE5", char: "ꯥ", name: "Anap", zone: "post_base"}
+  - {code: "U+ABE6", char: "ꯦ", name: "Yenap", zone: "above_base"}
+  - {code: "U+ABE7", char: "ꯧ", name: "Sounap", zone: "post_top"}
+  - {code: "U+ABE8", char: "ꯨ", name: "Unap", zone: "below_base"}
+  - {code: "U+ABE9", char: "ꯩ", name: "Cheinap", zone: "above_base"}
+  - {code: "U+ABEA", char: "ꯪ", name: "Nung", zone: "above_base"}
+
+# 4. Khudam Mayek — 3 Punctuation & Structural Marks
+khudam_mayek:
+  - {code: "U+ABEB", char: "꯫", name: "Cheikhei", role: "punctuation", zone: "core"}
+  - {code: "U+ABEC", char: "꯬", name: "Lum Iyek", role: "tone_mark", zone: "below_right"}
+  - {code: "U+ABED", char: "꯭", name: "Apun Iyek", role: "conjunct_killer", zone: "below_span"}
+
+# 5. Cheishing Mayek — 10 Native Digits
+cheishing_mayek:
+  - {code: "U+ABF0", char: "꯰", name: "Phun (0)"}
+  - {code: "U+ABF1", char: "꯱", name: "Ama (1)"}
+  - {code: "U+ABF2", char: "꯲", name: "Ani (2)"}
+  - {code: "U+ABF3", char: "꯳", name: "Ahum (3)"}
+  - {code: "U+ABF4", char: "꯴", name: "Mari (4)"}
+  - {code: "U+ABF5", char: "꯵", name: "Manga (5)"}
+  - {code: "U+ABF6", char: "꯶", name: "Taruk (6)"}
+  - {code: "U+ABF7", char: "꯷", name: "Taret (7)"}
+  - {code: "U+ABF8", char: "꯸", name: "Nipan (8)"}
+  - {code: "U+ABF9", char: "꯹", name: "Mapan (9)"}
+
+# 6. Practical Shared Symbols (found in real BOSEM textbooks & Imphal signboards)
+common_symbols:
+  - " "
+  - ","
+  - "."
+  - "-"
+  - "("
+  - ")"
+  - ":"
+  - ";"
+  - "?"
+  - "!"
+  - "'"
+  - "\""
+  - "/"
+  - "0"
+  - "1"
+  - "2"
+  - "3"
+  - "4"
+  - "5"
+  - "6"
+  - "7"
+  - "8"
+  - "9"

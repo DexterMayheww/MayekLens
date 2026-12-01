@@ -1,0 +1,39 @@
+# Python & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Heavy ML artifacts (MUST live on Google Drive / Colab NVMe, never locally)
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.bin
+*.tar
+*.tar.gz
+*.zip
+*.arpa
+*.klm
+/data/
+/datasets/
+/checkpoints/
+/runs/
+/outputs/
+wandb/
+mlruns/
+
+# Secrets & local OS files
+.env
+.env.*
+*.key
+.DS_Store
+Thumbs.db

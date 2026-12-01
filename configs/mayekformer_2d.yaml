@@ -1,0 +1,74 @@
+# MayekFormer-2D v2 Configuration
+# Upgraded architecture: H=64 -> H'=4 IBN Stem, MayekAxialMixer (3x3 + 3x1 + 1x5 DWConv + 2D-RoPE),
+# Soft-Band Vertical Attention Router, TriBand Cross-Gating, OrthoRefine-2D RoPE Decoder, Zero-Init Residual TPS.
+
+storage:
+  drive_root: "/content/drive/MyDrive/MayekLens"
+  work_root: "/content/work"
+  checkpoint_dir: "/content/drive/MyDrive/MayekLens/checkpoints"
+
+model:
+  in_channels: 3
+  img_height: 64
+  width_buckets: [128, 256, 384, 512, 768]
+  d_model: 384
+  stem_channels: [64, 128, 256, 384]
+  encoder_layers: 6
+  encoder_heads: 6
+  ffn_mult: 2.6667
+  dropout: 0.1
+  # Zero-Init Residual TPS Rectifier
+  use_tps: true
+  tps_num_fiducials: 16          # 8 top + 8 bottom
+  tps_warmup_steps: 1000         # alpha ramps 0.0 -> 1.0 after warmup
+  # Head B: OrthoRefine-2D (1D/2D-RoPE Masked + Bidirectional Refiner)
+  decoder_layers: 2
+  decoder_heads: 6
+  max_decode_len: 160            # Supports full multi-word notebook/textbook lines
+  # Training-only GRL domain/writer adversarial head
+  num_domains: 8                 # 0=clean_print, 1=textbook_photo, 2=signboard, 3=synth_hw, 4+=real_writers
+  grl_max_lambda: 0.2
+
+loss:
+  w_refine: 1.0
+  w_ctc: 0.6
+  w_slots: 0.25
+  w_grl: 1.0
+  w_tps_reg: 0.05
+  label_smoothing: 0.05
+  diacritic_weight: 1.5
+  mask_prob_min: 0.15
+  mask_prob_max: 0.35
+
+presets:
+  week1_poc:
+    description: "Fast 1.5-2 hr Colab Pro L4 (or T4 FP16) run on 25K-30K synthetic printed/photo lines"
+    use_tps: false               # Rock-solid fast convergence for Week-1 HoD PoC
+    batch_size: 48
+    grad_accum: 1
+    epochs: 12
+    lr: 6.0e-4
+    min_lr: 2.0e-5
+    weight_decay: 0.02
+    warmup_ratio: 0.08
+    grad_clip: 1.0
+    num_workers: 2
+    eval_every_epochs: 1
+    save_every_epochs: 2
+    compile_model: false
+
+  stage1_full:
+    description: "Full Month-2 pretraining on 250K-300K balanced printed + signboard + 30+-writer synth handwriting"
+    use_tps: true
+    batch_size: 64
+    grad_accum: 1
+    epochs: 25
+    lr: 5.0e-4
+    min_lr: 1.0e-5
+    weight_decay: 0.03
+    warmup_ratio: 0.06
+    grad_clip: 1.0
+    num_workers: 4
+    eval_every_epochs: 1
+    save_every_epochs: 2
+    compile_model: true

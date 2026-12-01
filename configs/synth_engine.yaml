@@ -1,0 +1,48 @@
+# Synthetic Data Engine Configuration (Colab CPU/NVMe -> Google Drive)
+
+paths:
+  drive_root: "/content/drive/MyDrive/MayekLens"
+  work_root: "/content/work"
+  fonts_dir: "/content/work/fonts"
+  corpus_file: "/content/work/corpus_mtei_lines.txt"
+  synth_out_dir: "/content/work/synth_week1"
+
+corpus:
+  # Institutional native Meetei Mayek sources (strictly for OCR rendering & LM — NOT MT)
+  sources:
+    - name: "wikimedia/wikipedia"
+      config: "20231101.mni"
+      split: "train"
+      text_field: "text"
+      max_docs: 8000
+    - name: "HuggingFaceFW/fineweb-2"
+      config: "mni_Mtei"
+      split: "train"
+      text_field: "text"
+      streaming: true
+      max_docs: 12000
+  min_chars: 3
+  max_chars: 72
+  max_words: 10
+  min_mtei_ratio: 0.65
+  target_train_lines: 26000
+  target_val_lines: 2000
+  rare_drill_ratio: 0.12         # Guarantees heavy coverage of Cheitap, Apun, Lonsum, Cheishing digits
+
+rendering:
+  img_height: 64
+  width_buckets: [128, 256, 384, 512, 768]
+  font_sizes: [26, 30, 34, 38, 42]
+  profiles:
+    clean_print: 0.20            # Crisp textbook/document baseline
+    textbook_photo: 0.50         # Book spine shade, camera tilt, uneven lighting, paper texture, blur, JPEG
+    signboard_wild: 0.30         # Colored backgrounds/text, glare, perspective warp, weathered noise
+  fonts:
+    - name: "NotoSansMeeteiMayek-Regular.ttf"
+      url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Regular.ttf"
+    - name: "NotoSansMeeteiMayek-Medium.ttf"
+      url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Medium.ttf"
+    - name: "NotoSansMeeteiMayek-SemiBold.ttf"
+      url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-SemiBold.ttf"
+    - name: "NotoSansMeeteiMayek-Bold.ttf"
+      url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Bold.ttf"
