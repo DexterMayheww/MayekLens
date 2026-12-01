@@ -29,10 +29,11 @@ from mayek_ocr.unicode_grammar import MeeteiMayekVocab
 
 
 def detect_amp_settings(device: torch.device) -> tuple[bool, torch.dtype, bool]:
-    """Return (use_amp, amp_dtype, use_scaler) tailored to L4/A100 (BF16) vs T4 (FP16)."""
+    """Return (use_amp, amp_dtype, use_scaler) tailored to L4/A100 (native BF16) vs T4 (FP16)."""
     if device.type != "cuda":
         return False, torch.float32, False
-    if torch.cuda.is_bf16_supported():
+    major, _ = torch.cuda.get_device_capability(device)
+    if major >= 8 and torch.cuda.is_bf16_supported():
         return True, torch.bfloat16, False
     return True, torch.float16, True
 
