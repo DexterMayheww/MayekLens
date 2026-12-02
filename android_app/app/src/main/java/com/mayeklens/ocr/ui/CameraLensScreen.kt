@@ -172,7 +172,7 @@ fun CameraLensScreen(
                     providerFuture.addListener({
                         val provider = providerFuture.get()
                         val preview = Preview.Builder().build().also {
-                            it.surfaceProvider = surfaceProvider
+                            it.setSurfaceProvider(surfaceProvider)
                         }
                         runCatching {
                             provider.unbindAll()
