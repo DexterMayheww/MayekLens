@@ -31,6 +31,13 @@ venv/
 wandb/
 mlruns/
 
+# Android build artifacts (built on Colab / CI, never committed)
+android_app/local.properties
+android_app/.gradle/
+android_app/**/build/
+*.apk
+*.aab
+
 # Secrets & local OS files
 .env
 .env.*

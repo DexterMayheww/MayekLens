@@ -1,0 +1,36 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0B0E14"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Minimalist Lens reticle corners in Meetei Teal -->
+    <path
+        android:strokeColor="#00E5B8"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M26,40 L26,30 Q26,26 30,26 L40,26" />
+    <path
+        android:strokeColor="#00E5B8"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M68,26 L78,26 Q82,26 82,30 L82,40" />
+    <path
+        android:strokeColor="#00E5B8"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M26,68 L26,78 Q26,82 30,82 L40,82" />
+    <path
+        android:strokeColor="#00E5B8"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M68,82 L78,82 Q82,82 82,78 L82,68" />
+    <!-- Stylized central glyph aperture -->
+    <path
+        android:strokeColor="#F4F6FA"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M42,46 L66,46 M46,56 L62,56 M50,66 L58,66" />
+</vector>
