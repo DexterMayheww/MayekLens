@@ -78,17 +78,19 @@ class TextBox:
 
 def merge_boxes_into_lines(
     raw_boxes: Sequence[TextBox],
-    max_padded_aspect: float = 15.0,
+    max_padded_aspect: float = 17.0,
     max_gap_ratio: float = 1.85,
 ) -> List[TextBox]:
-    """Merge horizontally adjacent / overlapping word fragments on the same visual row.
+    """Merge horizontally adjacent / overlapping word fragments on the same visual row
+    and absorb tiny sub-glyph / diacritic islands contained inside larger line boxes.
 
     Mirrors `DbNetDetector.mergeBoxesIntoLines()` BEFORE diacritic headroom padding & cropping.
     """
     if len(raw_boxes) <= 1:
         return list(raw_boxes)
 
-    ordered = sorted(raw_boxes, key=lambda b: (b.y_center, b.x0))
+    # Step 1: Cluster boxes into visual rows (tallest/widest first so tiny diacritic islands don't anchor rows)
+    ordered = sorted(raw_boxes, key=lambda b: (-b.height, b.y_center, b.x0))
     rows: List[List[TextBox]] = []
     for box in ordered:
         best_row: Optional[List[TextBox]] = None
@@ -98,10 +100,10 @@ def merge_boxes_into_lines(
             ref_h = float(median([r.height for r in row]))
             min_h = min(ref_h, float(box.height))
             max_h = max(ref_h, float(box.height))
-            if max_h > 1.9 * max(1.0, min_h):
+            if max_h > 2.1 * max(1.0, min_h):
                 continue
             dy = abs(box.y_center - ref_y)
-            if dy <= 0.52 * min_h and dy < best_dist:
+            if dy <= 0.55 * max(ref_h, float(box.height)) and dy < best_dist:
                 best_dist = dy
                 best_row = row
         if best_row is not None:
@@ -121,17 +123,44 @@ def merge_boxes_into_lines(
             u_y0 = min(cur.y0, nxt.y0)
             u_x1 = max(cur.x1, nxt.x1)
             u_y1 = max(cur.y1, nxt.y1)
-            # Estimate aspect after Meetei headroom padding (~1.47x height)
-            padded_aspect = max(1, u_x1 - u_x0) / max(1.0, (u_y1 - u_y0) * 1.45)
-            # Always merge overlapping/touching fragments so characters are never sliced in half
-            is_overlapping = gap_x <= 0.25 * ref_h
+            u_h = max(1, u_y1 - u_y0)
+            est_padded_h = u_h + max(7, int(u_h * 0.25)) + max(6, int(u_h * 0.22))
+            padded_aspect = max(1, u_x1 - u_x0) / float(est_padded_h)
+            is_overlapping = gap_x <= 0.30 * ref_h
             if is_overlapping or (gap_x <= max_gap_ratio * ref_h and padded_aspect <= max_padded_aspect):
                 cur = TextBox(u_x0, u_y0, u_x1, u_y1)
             else:
                 merged.append(cur)
                 cur = nxt
         merged.append(cur)
-    return merged
+
+    # Step 2: Absorb tiny diacritic / single-glyph islands overlapping >= 45% with a larger line box
+    by_area = sorted(merged, key=lambda b: b.area, reverse=True)
+    kept: List[TextBox] = []
+    for box in by_area:
+        absorbed = False
+        for i, big in enumerate(kept):
+            ix0 = max(box.x0, big.x0)
+            iy0 = max(box.y0, big.y0)
+            ix1 = min(box.x1, big.x1)
+            iy1 = min(box.y1, big.y1)
+            inter = max(0, ix1 - ix0) * max(0, iy1 - iy0)
+            if inter >= 0.45 * box.area:
+                # Expand big box vertically if this was an isolated top/bottom diacritic belonging to it
+                if box.height <= 0.85 * big.height and (max(box.y1, big.y1) - min(box.y0, big.y0)) <= 1.55 * big.height:
+                    kept[i] = TextBox(
+                        min(big.x0, box.x0),
+                        min(big.y0, box.y0),
+                        max(big.x1, box.x1),
+                        max(big.y1, box.y1),
+                    )
+                absorbed = True
+                break
+        if not absorbed:
+            kept.append(box)
+
+    kept.sort(key=lambda b: (b.y_center, b.x0))
+    return kept
 
 
 def apply_meetei_headroom(
