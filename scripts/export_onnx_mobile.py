@@ -57,10 +57,11 @@ def _sdpa_onnx(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
+    head_dim: int,
     additive_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Explicit MatMul + Scale + Softmax + MatMul attention (100% opset-17 + INT8 portable)."""
-    scale = 1.0 / math.sqrt(q.shape[-1])
+    scale = 1.0 / math.sqrt(float(head_dim))
     scores = torch.matmul(q, k.transpose(-2, -1)) * scale
     if additive_mask is not None:
         scores = scores + additive_mask
@@ -122,7 +123,7 @@ class MayekFormerONNXFastCTC(nn.Module):
         k = apply_rope(k.transpose(1, 2), cos_2d, sin_2d)
         v = v.transpose(1, 2)
 
-        attn_out = _sdpa_onnx(q, k, v)
+        attn_out = _sdpa_onnx(q, k, v, head_dim=blk.head_dim)
         attn_out = attn_out.transpose(1, 2).reshape(b, h * w, c)
         x = x + blk.proj(attn_out)
         x = x + blk.ffn(blk.norm2(x))
@@ -185,6 +186,7 @@ class MayekFormerONNXRefine(nn.Module):
         cos_1d, sin_1d = build_1d_rope(max_len, self.head_dim, device=torch.device("cpu"))
         self.register_buffer("cos_1d_tbl", cos_1d, persistent=False)
         self.register_buffer("sin_1d_tbl", sin_1d, persistent=False)
+        self.register_buffer("eye_tbl", torch.eye(max_len, dtype=torch.bool), persistent=False)
 
     def forward(self, token_ids: torch.Tensor, grid_2d: torch.Tensor) -> torch.Tensor:
         b, l = token_ids.shape
@@ -193,8 +195,9 @@ class MayekFormerONNXRefine(nn.Module):
         sin_1d = self.sin_1d_tbl[:l]
 
         # Additive bidirectional mask [B, 1, L, L]: 0.0 for valid keys or diagonal, -1e9 for PAD keys
+        # Slice precomputed diagonal buffer instead of torch.eye() so ONNX emits zero EyeLike(bool) ops.
         key_valid = token_ids.ne(PAD_ID).unsqueeze(1).unsqueeze(2)  # [B, 1, 1, L]
-        eye = torch.eye(l, dtype=torch.bool, device=token_ids.device).unsqueeze(0).unsqueeze(0)
+        eye = self.eye_tbl[:l, :l].unsqueeze(0).unsqueeze(0)
         allowed = key_valid | eye
         additive_mask = torch.where(
             allowed,
@@ -211,14 +214,14 @@ class MayekFormerONNXRefine(nn.Module):
             q = apply_rope(q.transpose(1, 2), cos_1d, sin_1d)
             k = apply_rope(k.transpose(1, 2), cos_1d, sin_1d)
             v = v.transpose(1, 2)
-            sa = _sdpa_onnx(q, k, v, additive_mask=additive_mask)
+            sa = _sdpa_onnx(q, k, v, head_dim=layer.head_dim, additive_mask=additive_mask)
             x = x + layer.self_proj(sa.transpose(1, 2).reshape(b, l, self.d_model))
 
             h2 = layer.norm2(x)
             cq = layer.cross_q(h2).reshape(b, l, layer.num_heads, layer.head_dim).transpose(1, 2)
             ckv = layer.cross_kv(memory).reshape(b, m, 2, layer.num_heads, layer.head_dim)
             ck, cv = ckv.unbind(dim=2)
-            ca = _sdpa_onnx(cq, ck.transpose(1, 2), cv.transpose(1, 2))
+            ca = _sdpa_onnx(cq, ck.transpose(1, 2), cv.transpose(1, 2), head_dim=layer.head_dim)
             x = x + layer.cross_proj(ca.transpose(1, 2).reshape(b, l, self.d_model))
 
             x = x + layer.ffn(layer.norm3(x))
