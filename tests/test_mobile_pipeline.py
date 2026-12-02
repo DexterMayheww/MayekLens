@@ -128,18 +128,20 @@ def test_segment_columns_reading_order_and_postprocess() -> None:
         TextBox(215, 110, 380, 134),# Col 1 L1
         TextBox(20, 150, 180, 174), # Col 0 L2
         TextBox(215, 150, 380, 174),# Col 1 L2
+        TextBox(20, 190, 180, 214), # Col 0 L3
+        TextBox(215, 190, 380, 214),# Col 1 L3
     ]
     seg = segment_columns_and_merge_lines(raw, orig_w=600, orig_h=400, gutters_orig=[(188, 208)])
-    assert [b.column_id for b in seg] == [-1, 0, 0, 1, 1]
-    assert seg[1].y0 < seg[2].y0
-    assert seg[3].y0 < seg[4].y0
+    assert [b.column_id for b in seg] == [-1, 0, 0, 0, 1, 1, 1]
+    assert seg[1].y0 < seg[2].y0 < seg[3].y0
+    assert seg[4].y0 < seg[5].y0 < seg[6].y0
 
     # Postprocessor: banner is separate paragraph; mid-sentence Col 0 -> Col 1 flows cleanly
     boxes = [(b.x0, b.y0, b.x1, b.y1) for b in seg]
-    texts = ["ꯍꯦꯗꯂꯥꯏꯟ", "ꯃꯅꯤꯄꯨꯔꯒꯤ", "ꯂꯩꯉꯥꯛꯅ", "ꯉꯁꯤ", "ꯐꯣꯡꯗꯣꯛꯈ꯭ꯔꯦ꯫"]
-    confs = [0.99] * 5
+    texts = ["ꯍꯦꯗꯂꯥꯏꯟ", "ꯃꯅꯤꯄꯨꯔꯒꯤ", "ꯂꯩꯉꯥꯛꯅ", "ꯉꯁꯤ", "ꯑꯅꯧꯕ", "ꯄꯥꯎ", "ꯐꯣꯡꯗꯣꯛꯈ꯭ꯔꯦ꯫"]
+    confs = [0.99] * 7
     cids = [b.column_id for b in seg]
     paras, sents = group_lines_to_paragraphs_and_sentences(boxes, texts, confs, column_ids=cids)
     assert len(paras) == 2
     assert paras[0].source_text == "ꯍꯦꯗꯂꯥꯏꯟ"
-    assert paras[1].source_text == "ꯃꯅꯤꯄꯨꯔꯒꯤ ꯂꯩꯉꯥꯛꯅ ꯉꯁꯤ ꯐꯣꯡꯗꯣꯛꯈ꯭ꯔꯦ꯫"
+    assert paras[1].source_text == "ꯃꯅꯤꯄꯨꯔꯒꯤ ꯂꯩꯉꯥꯛꯅ ꯉꯁꯤ ꯑꯅꯧꯕ ꯄꯥꯎ ꯐꯣꯡꯗꯣꯛꯈ꯭ꯔꯦ꯫"

@@ -571,7 +571,7 @@ class DbNetDetector(
                 val cspan = cx1 - cx0
                 if (cspan < 40) return emptyList()
 
-                val minGw = max(5, (cspan * 0.010f).roundToInt())
+                val minGw = max(11, (cspan * 0.014f).roundToInt())
                 val sx0 = cx0 + (0.14f * cspan).toInt()
                 val sx1 = cx1 - (0.14f * cspan).toInt()
 
@@ -591,26 +591,49 @@ class DbNetDetector(
                 }
                 if (inV && sx1 - vs >= minGw) valleys.add(vs to sx1)
 
-                fun meanDensity(xStart: Int, xEnd: Int): Float {
-                    if (xEnd <= xStart) return 0f
+                val activeY = BooleanArray(bh)
+                var totalActiveY = 0
+                for (y in by0 until by1) {
+                    val rowOff = y * mapW
+                    for (x in cx0 until cx1) {
+                        if (ink[rowOff + x]) {
+                            activeY[y - by0] = true
+                            totalActiveY++
+                            break
+                        }
+                    }
+                }
+                if (totalActiveY < 24) return emptyList()
+
+                fun colValid(xStart: Int, xEnd: Int): Boolean {
+                    if ((xEnd - xStart) < 0.16f * cspan || xEnd <= xStart) return false
                     var s = 0f
                     for (x in xStart until xEnd) s += colD[x]
-                    return s / (xEnd - xStart)
+                    if (s / (xEnd - xStart) <= 0.035f) return false
+                    var colActive = 0
+                    for (y in by0 until by1) {
+                        if (!activeY[y - by0]) continue
+                        val rowOff = y * mapW
+                        for (x in xStart until xEnd) {
+                            if (ink[rowOff + x]) {
+                                colActive++
+                                break
+                            }
+                        }
+                    }
+                    return (colActive.toFloat() / totalActiveY) >= 0.45f
                 }
 
                 val res = ArrayList<Pair<Int, Int>>()
                 var prevX = cx0
                 for ((vx0, vx1) in valleys) {
-                    if ((vx0 - prevX) >= 0.16f * cspan && meanDensity(prevX, vx0) > 0.035f) {
+                    if (colValid(prevX, vx0)) {
                         res.add(vx0 to vx1)
                         prevX = vx1
                     }
                 }
-                if (res.isNotEmpty()) {
-                    val lastEnd = res.last().second
-                    if ((cx1 - lastEnd) < 0.16f * cspan || meanDensity(lastEnd, cx1) <= 0.035f) {
-                        res.removeAt(res.lastIndex)
-                    }
+                if (res.isNotEmpty() && !colValid(res.last().second, cx1)) {
+                    res.removeAt(res.lastIndex)
                 }
                 return res
             }
@@ -728,17 +751,28 @@ class DbNetDetector(
                 .filter { it.yCenter >= bodyMidY }
                 .map { it.copy(columnId = 100) }
 
+            val mergedCols = ArrayList<List<TextBox>>(nCols)
+            for (cid in 0 until nCols) {
+                if (colRaw[cid].isNotEmpty()) {
+                    val m = mergeBoxesIntoLines(colRaw[cid]).map { it.copy(columnId = cid) }
+                    mergedCols.add(applyMeeteiHeadroom(m, origW, origH, colBounds = colBounds[cid]))
+                } else {
+                    mergedCols.add(emptyList())
+                }
+            }
+
+            val populatedCols = mergedCols.count { it.size >= 3 }
+            if (populatedCols < 2) {
+                val merged = mergeBoxesIntoLines(rawBoxes)
+                return applyMeeteiHeadroom(merged, origW, origH)
+            }
+
             val result = ArrayList<TextBox>(rawBoxes.size)
             if (topBanners.isNotEmpty()) {
                 val m = mergeBoxesIntoLines(topBanners).map { it.copy(columnId = -1) }
                 result.addAll(applyMeeteiHeadroom(m, origW, origH))
             }
-            for (cid in 0 until nCols) {
-                if (colRaw[cid].isNotEmpty()) {
-                    val m = mergeBoxesIntoLines(colRaw[cid]).map { it.copy(columnId = cid) }
-                    result.addAll(applyMeeteiHeadroom(m, origW, origH, colBounds = colBounds[cid]))
-                }
-            }
+            for (mc in mergedCols) result.addAll(mc)
             if (botBanners.isNotEmpty()) {
                 val m = mergeBoxesIntoLines(botBanners).map { it.copy(columnId = 100) }
                 result.addAll(applyMeeteiHeadroom(m, origW, origH))

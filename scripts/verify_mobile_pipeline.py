@@ -294,7 +294,7 @@ def detect_vertical_gutters(
         cspan = cx1 - cx0
         if cspan < 40:
             return []
-        min_gw = max(5, int(round(cspan * 0.010)))
+        min_gw = max(11, int(round(cspan * 0.014)))
         sx0 = cx0 + int(0.14 * cspan)
         sx1 = cx1 - int(0.14 * cspan)
 
@@ -314,13 +314,28 @@ def detect_vertical_gutters(
         if in_v and (sx1 - vs) >= min_gw:
             valleys.append((vs, sx1))
 
+        # Verify each column has real multi-row vertical coverage (rejects ragged-right 1-column tail spaces!)
+        band_ink = ink[by0:by1, :]
+        active_y = band_ink[:, cx0:cx1].any(axis=1)
+        total_active_y = int(active_y.sum())
+        if total_active_y < 24:
+            return []
+
+        def _col_valid(x_start: int, x_end: int) -> bool:
+            if (x_end - x_start) < 0.16 * cspan:
+                return False
+            if float(col_d[x_start:x_end].mean()) <= 0.035:
+                return False
+            col_active_y = int((band_ink[:, x_start:x_end].any(axis=1) & active_y).sum())
+            return (col_active_y / float(total_active_y)) >= 0.45
+
         res: List[Tuple[int, int]] = []
         prev_x = cx0
         for vx0, vx1 in valleys:
-            if (vx0 - prev_x) >= 0.16 * cspan and float(col_d[prev_x:vx0].mean()) > 0.035:
+            if _col_valid(prev_x, vx0):
                 res.append((vx0, vx1))
                 prev_x = vx1
-        if res and ((cx1 - res[-1][1]) < 0.16 * cspan or float(col_d[res[-1][1] : cx1].mean()) <= 0.035):
+        if res and not _col_valid(res[-1][1], cx1):
             res.pop()
         return res
 
@@ -403,14 +418,26 @@ def segment_columns_and_merge_lines(
     top_banners = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=-1) for b in banner_boxes if b.y_center < body_mid_y]
     bot_banners = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=100) for b in banner_boxes if b.y_center >= body_mid_y]
 
+    merged_cols: List[List[TextBox]] = []
+    for cid in range(n_cols):
+        if col_raw[cid]:
+            m = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=cid) for b in merge_boxes_into_lines(col_raw[cid])]
+            merged_cols.append(apply_meetei_headroom(m, orig_w, orig_h, col_bounds=col_bounds[cid]))
+        else:
+            merged_cols.append([])
+
+    # Guard against accidental false multi-column split: require >= 3 lines in at least 2 body columns
+    populated_cols = sum(1 for mc in merged_cols if len(mc) >= 3)
+    if populated_cols < 2:
+        merged = merge_boxes_into_lines(raw_boxes)
+        return apply_meetei_headroom(merged, orig_w, orig_h)
+
     result: List[TextBox] = []
     if top_banners:
         m = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=-1) for b in merge_boxes_into_lines(top_banners)]
         result.extend(apply_meetei_headroom(m, orig_w, orig_h))
-    for cid in range(n_cols):
-        if col_raw[cid]:
-            m = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=cid) for b in merge_boxes_into_lines(col_raw[cid])]
-            result.extend(apply_meetei_headroom(m, orig_w, orig_h, col_bounds=col_bounds[cid]))
+    for mc in merged_cols:
+        result.extend(mc)
     if bot_banners:
         m = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=100) for b in merge_boxes_into_lines(bot_banners)]
         result.extend(apply_meetei_headroom(m, orig_w, orig_h))
