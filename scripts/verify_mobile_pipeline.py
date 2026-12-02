@@ -78,7 +78,7 @@ class TextBox:
 
 def merge_boxes_into_lines(
     raw_boxes: Sequence[TextBox],
-    max_aspect: float = 13.5,
+    max_padded_aspect: float = 15.0,
     max_gap_ratio: float = 1.85,
 ) -> List[TextBox]:
     """Merge horizontally adjacent / overlapping word fragments on the same visual row.
@@ -121,8 +121,11 @@ def merge_boxes_into_lines(
             u_y0 = min(cur.y0, nxt.y0)
             u_x1 = max(cur.x1, nxt.x1)
             u_y1 = max(cur.y1, nxt.y1)
-            u_aspect = max(1, u_x1 - u_x0) / float(max(1, u_y1 - u_y0))
-            if gap_x <= max_gap_ratio * ref_h and u_aspect <= max_aspect:
+            # Estimate aspect after Meetei headroom padding (~1.47x height)
+            padded_aspect = max(1, u_x1 - u_x0) / max(1.0, (u_y1 - u_y0) * 1.45)
+            # Always merge overlapping/touching fragments so characters are never sliced in half
+            is_overlapping = gap_x <= 0.25 * ref_h
+            if is_overlapping or (gap_x <= max_gap_ratio * ref_h and padded_aspect <= max_padded_aspect):
                 cur = TextBox(u_x0, u_y0, u_x1, u_y1)
             else:
                 merged.append(cur)
@@ -367,7 +370,8 @@ class MayekFormerMirror:
         scale = 64.0 / max(rgb.height, 1)
         nw = min(768, max(16, int(round(rgb.width * scale))))
         if dynamic_w32:
-            bw = min(768, max(64, ((nw + 31) // 32) * 32))
+            # Give +16px right margin for CTC trailing blank stability while still saving ~18% compute
+            bw = min(768, max(96, ((nw + 16 + 31) // 32) * 32))
         else:
             bw = next((b for b in self.BUCKETS if nw <= b), self.BUCKETS[-1])
 
