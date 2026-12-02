@@ -13,6 +13,7 @@ Usage on Colab Pro (T4 recommended during pitch to minimize CU burn):
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 from pathlib import Path
 import shutil
@@ -114,8 +115,30 @@ class MayekTranslator:
         self._nllb_tok = None
         self._init_backends()
 
+    def _load_nllb(self) -> bool:
+        if self._nllb_model is not None:
+            return True
+        try:
+            from transformers import AutoModelForSeq2SeqLM, AutoTokenizer  # type: ignore
+
+            model_id = "facebook/nllb-200-distilled-600M"
+            dtype = torch.float16 if self.device.type == "cuda" else torch.float32
+            self._nllb_tok = AutoTokenizer.from_pretrained(model_id, src_lang="mni_Beng")
+            self._nllb_model = AutoModelForSeq2SeqLM.from_pretrained(model_id).to(
+                device=self.device, dtype=dtype
+            )
+            self._nllb_model.eval()
+            if self.backend == "aksharamukha_only":
+                self.backend = "nllb-200-ungated"
+            print(f"[Translator] Loaded ungated NLLB-200 ({dtype}): Aksharamukha + {model_id}.")
+            return True
+        except Exception as exc:
+            print(f"[Translator] NLLB fallback unavailable ({exc}); Bengali transliteration only.")
+            return False
+
     def _init_backends(self) -> None:
         hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+        dtype = torch.float16 if self.device.type == "cuda" else torch.float32
         # 1. Preferred: AI4Bharat IndicTrans2 (requires HF_TOKEN if gated)
         if hf_token:
             try:
@@ -126,27 +149,17 @@ class MayekTranslator:
                 self._it2_tok = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True, token=hf_token)
                 self._it2_model = AutoModelForSeq2SeqLM.from_pretrained(
                     model_id, trust_remote_code=True, token=hf_token
-                ).to(self.device)
+                ).to(device=self.device, dtype=dtype)
                 self._it2_model.eval()
                 self._it2_proc = IndicProcessor(inference=True)
                 self.backend = "indictrans2-200m"
-                print("[Translator] Loaded ai4bharat/indictrans2-indic-en-dist-200M.")
+                print(f"[Translator] Loaded {model_id} ({dtype}).")
                 return
             except Exception as exc:
                 print(f"[Translator] IndicTrans2 unavailable ({exc}); falling back to ungated NLLB-200.")
 
         # 2. Ungated Fallback: Aksharamukha (mni_Mtei -> mni_Beng) + NLLB-200-distilled-600M
-        try:
-            from transformers import AutoModelForSeq2SeqLM, AutoTokenizer  # type: ignore
-
-            model_id = "facebook/nllb-200-distilled-600M"
-            self._nllb_tok = AutoTokenizer.from_pretrained(model_id, src_lang="mni_Beng")
-            self._nllb_model = AutoModelForSeq2SeqLM.from_pretrained(model_id).to(self.device)
-            self._nllb_model.eval()
-            self.backend = "nllb-200-ungated"
-            print("[Translator] Loaded ungated fallback: Aksharamukha + facebook/nllb-200-distilled-600M.")
-        except Exception as exc:
-            print(f"[Translator] NLLB fallback unavailable ({exc}); Bengali transliteration only.")
+        self._load_nllb()
 
     @staticmethod
     def to_bengali_script(text: str) -> str:
@@ -162,24 +175,42 @@ class MayekTranslator:
         if not texts:
             return []
         if target_lang == "mni_Beng":
-            return [self.to_bengali_script(t) for t in texts]
+            return [self.to_bengali_script(t) if t.strip() else "" for t in texts]
+
+        non_empty_idx = [i for i, t in enumerate(texts) if t.strip()]
+        if not non_empty_idx:
+            return [""] * len(texts)
+        active_texts = [texts[i] for i in non_empty_idx]
+
+        def _scatter(translated: List[str]) -> List[str]:
+            out = [""] * len(texts)
+            for idx, val in zip(non_empty_idx, translated):
+                out[idx] = val
+            return out
 
         if self._it2_model is not None and target_lang == "eng_Latn":
-            batch = self._it2_proc.preprocess_batch(texts, src_lang="mni_Mtei", tgt_lang="eng_Latn")
+            batch = self._it2_proc.preprocess_batch(active_texts, src_lang="mni_Mtei", tgt_lang="eng_Latn")
             enc = self._it2_tok(batch, truncation=True, padding="longest", return_tensors="pt").to(self.device)
-            gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4)
+            try:
+                gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4, use_cache=True)
+            except Exception as exc:
+                print(f"[Translator] IndicTrans2 generate(use_cache=True) failed ({exc}); retrying use_cache=False.")
+                gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4, use_cache=False)
             decoded = self._it2_tok.batch_decode(gen, skip_special_tokens=True)
-            return self._it2_proc.postprocess_batch(decoded, lang="eng_Latn")
+            return _scatter(self._it2_proc.postprocess_batch(decoded, lang="eng_Latn"))
+
+        if target_lang == "hin_Deva" and self._nllb_model is None:
+            self._load_nllb()
 
         if self._nllb_model is not None:
-            beng_texts = [self.to_bengali_script(t) for t in texts]
+            beng_texts = [self.to_bengali_script(t) for t in active_texts]
             tgt_code = "hin_Deva" if target_lang == "hin_Deva" else "eng_Latn"
             enc = self._nllb_tok(beng_texts, return_tensors="pt", padding=True, truncation=True).to(self.device)
             bos_id = self._nllb_tok.convert_tokens_to_ids(tgt_code)
             gen = self._nllb_model.generate(**enc, forced_bos_token_id=bos_id, max_new_tokens=96, num_beams=3)
-            return self._nllb_tok.batch_decode(gen, skip_special_tokens=True)
+            return _scatter(self._nllb_tok.batch_decode(gen, skip_special_tokens=True))
 
-        return [f"[mni_Beng] {self.to_bengali_script(t)}" for t in texts]
+        return _scatter([f"[mni_Beng] {self.to_bengali_script(t)}" for t in active_texts])
 
 
 class MayekLensPoC:
@@ -355,7 +386,11 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
     gpu_label = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
     params_m = app.model.count_parameters()["total"] / 1e6
 
-    with gr.Blocks(css=CUSTOM_CSS, title="MayekLens — NIELIT Imphal R&D PoC") as demo:
+    blocks_kwargs = {"title": "MayekLens — NIELIT Imphal R&D PoC"}
+    if "css" in inspect.signature(gr.Blocks.__init__).parameters:
+        blocks_kwargs["css"] = CUSTOM_CSS
+
+    with gr.Blocks(**blocks_kwargs) as demo:
         gr.HTML(
             f"""
             <div class="ml-header">
@@ -427,6 +462,26 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
     return demo
 
 
+def launch_app(
+    checkpoint_path: Optional[Path] = None,
+    share: bool = True,
+    port: int = 7860,
+    prevent_thread_lock: bool = False,
+):
+    app = MayekLensPoC(checkpoint_path=checkpoint_path)
+    demo = build_ui(app)
+    launch_kwargs = {
+        "server_name": "0.0.0.0",
+        "server_port": port,
+        "share": share,
+        "prevent_thread_lock": prevent_thread_lock,
+    }
+    if "css" not in inspect.signature(gr.Blocks.__init__).parameters and "css" in inspect.signature(demo.launch).parameters:
+        launch_kwargs["css"] = CUSTOM_CSS
+    result = demo.launch(**launch_kwargs)
+    return demo, app, result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Launch MayekLens Week-1 HoD PoC Gradio app.")
     parser.add_argument("--checkpoint", type=Path, default=None)
@@ -434,9 +489,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7860)
     args = parser.parse_args()
 
-    app = MayekLensPoC(checkpoint_path=args.checkpoint)
-    demo = build_ui(app)
-    demo.launch(server_name="0.0.0.0", server_port=args.port, share=args.share)
+    launch_app(checkpoint_path=args.checkpoint, share=args.share, port=args.port, prevent_thread_lock=False)
 
 
 if __name__ == "__main__":
