@@ -1,11 +1,12 @@
-"""MayekFormer-2D v2 Colab Pro Trainer (Auto-BF16 on L4/A100/G4, Auto-FP16 + GradScaler on T4).
+"""MayekFormer-2D v2/v2.1 Colab Pro Trainer (Auto-BF16 on L4/A100/G4, Auto-FP16 + GradScaler on T4).
 
 Features:
-- Multi-Size Aspect-Preserving (MSR) bucketed batching
-- Automatic AMP precision detection (`bf16` vs `fp16` + `GradScaler`)
-- Cosine LR schedule with linear warmup
-- Zero-Init TPS warmup ramp (`alpha: 0 -> 1`) + GRL lambda ramp (`0 -> max_lambda`)
-- Automatic Google Drive checkpointing (`best.pt` & `last.pt`) with seamless `--resume`
+- Multi-Size Aspect-Preserving (MSR) bucketed batching + optional 30/70 real-TSV mixing
+- Extra training manifests (`--extra-train-manifests` for 1-shot glyph-bank datasets)
+- Warm-start fine-tuning (`--init-from week1_poc/best.pt`: weights only, fresh optimizer/LR/best_acc)
+- Mid-run crash recovery (`--resume last.pt`: restores weights, optimizer, epoch, global_step)
+- Optional held-out real newspaper/MV validation TSV (`--real-val-tsv`)
+- Automatic AMP precision detection (`bf16` vs `fp16` + `GradScaler`) + GRL domain adaptation
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import json
 import math
 from pathlib import Path
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 import torch
 from torch.utils.data import DataLoader
@@ -67,6 +68,21 @@ def evaluate_model(
     return res
 
 
+def load_warm_start_weights(model: MayekFormer2D, init_ckpt: Path, device: torch.device) -> None:
+    """Load only compatible model weights from a prior checkpoint (fresh optimizer/LR/epoch/best_acc)."""
+    ckpt = torch.load(init_ckpt, map_location=device, weights_only=False)
+    state = ckpt.get("model_state", ckpt)
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    print(
+        f"[train] Warm-started weights from {init_ckpt} "
+        f"(missing={len(missing)}, unexpected={len(unexpected)})"
+    )
+    if missing:
+        print(f"  missing keys (first 5): {missing[:5]}")
+    if unexpected:
+        print(f"  unexpected keys (first 5): {unexpected[:5]}")
+
+
 def train(
     config_path: Path,
     preset: str,
@@ -74,7 +90,13 @@ def train(
     val_manifest: Path,
     out_dir: Path,
     resume_ckpt: Optional[Path] = None,
+    init_from_ckpt: Optional[Path] = None,
     epochs_override: Optional[int] = None,
+    lr_override: Optional[float] = None,
+    extra_train_manifests: Sequence[Path] = (),
+    real_tsv: Optional[Path] = None,
+    real_ratio: float = 0.30,
+    real_val_tsv: Optional[Path] = None,
 ) -> Path:
     cfg: Dict[str, Any] = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     p_cfg = cfg["presets"][preset]
@@ -94,6 +116,9 @@ def train(
         vocab=vocab,
         target_height=model_cfg.img_height,
         width_buckets=m_cfg_raw["width_buckets"],
+        extra_manifests=extra_train_manifests,
+        real_tsv_path=real_tsv,
+        augment_real=True,
     )
     val_ds = MeeteiLineDataset(
         val_manifest,
@@ -102,8 +127,23 @@ def train(
         width_buckets=m_cfg_raw["width_buckets"],
     )
 
+    real_count = sum(train_ds.real_flags)
+    synth_count = len(train_ds) - real_count
+    effective_real_ratio = real_ratio if (real_count > 0 and synth_count > 0) else 0.0
+    print(
+        f"[train] Dataset: synth={synth_count} | real={real_count} "
+        f"(mix_ratio={effective_real_ratio:.2f}) | val={len(val_ds)}"
+    )
+
     batch_size = int(p_cfg["batch_size"])
-    train_sampler = BucketBatchSampler(train_ds.bucket_ids, batch_size=batch_size, shuffle=True, drop_last=False)
+    train_sampler = BucketBatchSampler(
+        train_ds.bucket_ids,
+        batch_size=batch_size,
+        shuffle=True,
+        drop_last=False,
+        real_flags=train_ds.real_flags if effective_real_ratio > 0 else None,
+        real_ratio=effective_real_ratio,
+    )
     val_sampler = BucketBatchSampler(val_ds.bucket_ids, batch_size=batch_size, shuffle=False, drop_last=False)
 
     num_workers = int(p_cfg.get("num_workers", 2))
@@ -121,6 +161,27 @@ def train(
         pin_memory=(device.type == "cuda"),
         collate_fn=collate_mayek_batch,
     )
+
+    real_val_loader: Optional[DataLoader] = None
+    if real_val_tsv is not None and real_val_tsv.exists():
+        real_val_ds = MeeteiLineDataset(
+            real_val_tsv,
+            vocab=vocab,
+            target_height=model_cfg.img_height,
+            width_buckets=m_cfg_raw["width_buckets"],
+        )
+        if len(real_val_ds) > 0:
+            real_val_sampler = BucketBatchSampler(
+                real_val_ds.bucket_ids, batch_size=batch_size, shuffle=False, drop_last=False
+            )
+            real_val_loader = DataLoader(
+                real_val_ds,
+                batch_sampler=real_val_sampler,
+                num_workers=num_workers,
+                pin_memory=(device.type == "cuda"),
+                collate_fn=collate_mayek_batch,
+            )
+            print(f"[train] Real held-out val TSV loaded: {len(real_val_ds)} crops ({real_val_tsv})")
 
     model = MayekFormer2D(model_cfg, vocab).to(device)
     params = model.count_parameters()
@@ -140,7 +201,7 @@ def train(
     ).to(device)
 
     epochs = int(epochs_override or p_cfg["epochs"])
-    base_lr = float(p_cfg["lr"])
+    base_lr = float(lr_override or p_cfg["lr"])
     min_lr = float(p_cfg["min_lr"])
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -168,10 +229,18 @@ def train(
         global_step = int(ckpt.get("global_step", 0))
         best_acc = float(ckpt.get("best_acc", 0.0))
         print(f"[train] Resumed from {resume_ckpt} at epoch={start_epoch}, best_acc={best_acc:.4f}")
+    elif init_from_ckpt is not None and init_from_ckpt.exists():
+        load_warm_start_weights(model, init_from_ckpt, device)
 
     best_path = out_dir / "best.pt"
     last_path = out_dir / "last.pt"
     history = []
+    hist_file = out_dir / "history.json"
+    if resume_ckpt is not None and resume_ckpt.exists() and hist_file.exists():
+        try:
+            history = json.loads(hist_file.read_text(encoding="utf-8"))
+        except Exception:
+            history = []
 
     for epoch in range(start_epoch, epochs):
         t0 = time.time()
@@ -241,15 +310,28 @@ def train(
 
         avg_loss = running_loss / max(n_batches, 1)
         val_metrics = evaluate_model(model, val_loader, device, use_amp, amp_dtype, run_ultra=True)
-        elapsed = time.time() - t0
-        cur_acc = max(val_metrics.get("ultra_char_acc", 0.0), val_metrics.get("ctc_char_acc", 0.0))
+        synth_acc = max(val_metrics.get("ultra_char_acc", 0.0), val_metrics.get("ctc_char_acc", 0.0))
 
+        real_msg = ""
+        cur_acc = synth_acc
+        if real_val_loader is not None:
+            r_metrics = evaluate_model(model, real_val_loader, device, use_amp, amp_dtype, run_ultra=True)
+            for k, v in r_metrics.items():
+                val_metrics[f"real_{k}"] = v
+            real_acc = max(r_metrics.get("ultra_char_acc", 0.0), r_metrics.get("ctc_char_acc", 0.0))
+            cur_acc = 0.5 * synth_acc + 0.5 * real_acc
+            real_msg = (
+                f" | Real CTC={r_metrics['ctc_char_acc']*100:.2f}% "
+                f"Ultra={r_metrics.get('ultra_char_acc', 0)*100:.2f}%"
+            )
+
+        elapsed = time.time() - t0
         row = {"epoch": epoch + 1, "train_loss": avg_loss, "sec": round(elapsed, 1), **val_metrics}
         history.append(row)
         print(
             f"[Epoch {epoch+1:02d}/{epochs}] loss={avg_loss:.4f} | "
             f"CTC Acc={val_metrics['ctc_char_acc']*100:.2f}% (DiacER={val_metrics['ctc_diacritic_er']*100:.2f}%) | "
-            f"Ultra Acc={val_metrics.get('ultra_char_acc', 0)*100:.2f}% | {elapsed:.1f}s"
+            f"Ultra Acc={val_metrics.get('ultra_char_acc', 0)*100:.2f}%{real_msg} | {elapsed:.1f}s"
         )
 
         ckpt_payload = {
@@ -265,22 +347,28 @@ def train(
         if cur_acc >= best_acc:
             best_acc = cur_acc
             torch.save(ckpt_payload, best_path)
-            print(f"  -> New best checkpoint saved ({best_acc*100:.2f}% Char Acc): {best_path}")
+            print(f"  -> New best checkpoint saved ({best_acc*100:.2f}% score): {best_path}")
 
-        (out_dir / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
+        hist_file.write_text(json.dumps(history, indent=2), encoding="utf-8")
 
     return best_path
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train MayekFormer-2D v2 on Colab Pro (L4/T4/A100).")
+    parser = argparse.ArgumentParser(description="Train MayekFormer-2D v2/v2.1 on Colab Pro (L4/T4/A100).")
     parser.add_argument("--config", type=Path, default=Path("configs/mayekformer_2d.yaml"))
-    parser.add_argument("--preset", type=str, default="week1_poc", choices=["week1_poc", "stage1_full"])
+    parser.add_argument("--preset", type=str, default="week1_poc", choices=["week1_poc", "phase1_v21", "stage1_full"])
     parser.add_argument("--train-manifest", type=Path, required=True)
     parser.add_argument("--val-manifest", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument("--resume", type=Path, default=None, help="Resume interrupted run (weights + optimizer + epoch).")
+    parser.add_argument("--init-from", type=Path, default=None, help="Warm-start weights only (e.g. week1_poc/best.pt).")
     parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--lr", type=float, default=None)
+    parser.add_argument("--extra-train-manifests", type=Path, nargs="*", default=[])
+    parser.add_argument("--real-tsv", type=Path, default=None, help="Real-crop labels TSV (`rel_path\\tunicode_text`).")
+    parser.add_argument("--real-ratio", type=float, default=0.30, help="Target fraction of real crops per epoch.")
+    parser.add_argument("--real-val-tsv", type=Path, default=None, help="Held-out real-crop validation TSV.")
     args = parser.parse_args()
     train(
         config_path=args.config,
@@ -289,7 +377,13 @@ def main() -> None:
         val_manifest=args.val_manifest,
         out_dir=args.out_dir,
         resume_ckpt=args.resume,
+        init_from_ckpt=args.init_from,
         epochs_override=args.epochs,
+        lr_override=args.lr,
+        extra_train_manifests=args.extra_train_manifests,
+        real_tsv=args.real_tsv,
+        real_ratio=args.real_ratio,
+        real_val_tsv=args.real_val_tsv,
     )
 
 

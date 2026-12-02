@@ -26,7 +26,7 @@ model:
   decoder_heads: 6
   max_decode_len: 160            # Supports full multi-word notebook/textbook lines
   # Training-only GRL domain/writer adversarial head
-  num_domains: 8                 # 0=clean_print, 1=textbook_photo, 2=signboard, 3=synth_hw, 4+=real_writers
+  num_domains: 8                 # 0=clean, 1=textbook, 2=signboard, 3=newsprint, 4=mv_subtitle, 5=glyph_bank, 6=real_news_mv, 7=real_hw
   grl_max_lambda: 0.2
 
 loss:
@@ -51,6 +51,22 @@ presets:
     min_lr: 2.0e-5
     weight_decay: 0.02
     warmup_ratio: 0.08
+    grad_clip: 1.0
+    num_workers: 2
+    eval_every_epochs: 1
+    save_every_epochs: 2
+    compile_model: false
+
+  phase1_v21:
+    description: "Phase 1 newspaper & music-video font generalization fine-tune (warm-start from week1_poc/best.pt, mobile ONNX ready)"
+    use_tps: false               # Exact match with week1_poc/best.pt + clean ONNX opset-17 INT8 export for Redmi Note 8 Pro
+    batch_size: 48
+    grad_accum: 1
+    epochs: 14
+    lr: 2.5e-4                   # Lower fine-tune LR preserves 98%+ Noto accuracy while adapting to newsprint/MV/Eeyek/real crops
+    min_lr: 1.0e-5
+    weight_decay: 0.02
+    warmup_ratio: 0.06
     grad_clip: 1.0
     num_workers: 2
     eval_every_epochs: 1

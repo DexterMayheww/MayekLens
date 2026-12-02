@@ -1,0 +1,181 @@
+"""Phase 1 tests: multi-font family balancing, legacy keymap, newsprint/MV profiles,
+1-shot glyph-bank composer, real-crop TSV loader, 30/70 mixing sampler, and warm-start."""
+
+from pathlib import Path
+import random
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+BUNDLED_NOTO = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "NotoSansMeeteiMayek-Regular.ttf"
+
+
+def test_legacy_keymap_translation_and_prebase_reorder():
+    pytest.importorskip("cv2")
+    from mayek_ocr.data.synth_printed import LegacyKeymap
+
+    km = LegacyKeymap(
+        unicode_to_legacy={
+            "\uabc0": "k",   # ꯀ
+            "\uabc3": "m",   # ꯃ
+            "\uabe4": "i",   # ꯤ (Inap)
+            "\uabe5": "a",   # ꯥ (Anap)
+            "\uabea": "N",   # ꯪ (Nung)
+        },
+        pre_base_marks=("\uabe4",),
+    )
+    # Pre-base reorder: ꯃꯤ -> ꯤꯃ -> "im"; ꯀꯥꯪ -> "kaN"
+    assert km.translate("ꯃꯤ ꯀꯥꯪ 2026") == "im kaN 2026"
+    # Any unmapped native Meetei char returns None (never silently renders tofu)
+    assert km.translate("ꯃꯤ ꯂ") is None
+
+
+def test_balanced_family_sampling_prevents_noto_dominance():
+    pytest.importorskip("cv2")
+    from mayek_ocr.data.synth_printed import FontSpec, infer_font_family, sample_balanced_font
+
+    assert infer_font_family(Path("NotoSansMeeteiMayek-Black.ttf")) == "NotoSansMeeteiMayek"
+    assert infer_font_family(Path("Eeyek.ttf")) == "Eeyek"
+
+    specs = [FontSpec(Path(f"NotoSansMeeteiMayek-{w}.ttf"), "NotoSansMeeteiMayek") for w in range(8)]
+    specs.append(FontSpec(Path("Eeyek.ttf"), "Eeyek"))
+
+    rng = random.Random(42)
+    eeyek_hits = sum(1 for _ in range(1000) if sample_balanced_font(specs, rng).family == "Eeyek")
+    assert 420 <= eeyek_hits <= 580, f"Expected ~50% Eeyek family share, got {eeyek_hits}/1000"
+
+
+def test_render_all_five_profiles_including_newsprint_and_mv():
+    pytest.importorskip("cv2")
+    pytest.importorskip("PIL")
+    from mayek_ocr.data.synth_printed import PROFILE_NAMES, PROFILE_TO_DOMAIN, render_synthetic_line
+
+    if not BUNDLED_NOTO.exists():
+        pytest.skip("Bundled NotoSansMeeteiMayek-Regular.ttf not present.")
+
+    rng = random.Random(123)
+    cache = {}
+    for prof in PROFILE_NAMES:
+        img, dom = render_synthetic_line(
+            text="ꯏꯪꯂꯤꯁ ꯃꯤꯇꯩ ꯃꯌꯦꯛ ꯲꯰꯲꯶",
+            font_cache=cache,
+            font_paths=[BUNDLED_NOTO],
+            rng=rng,
+            profile=prof,
+            target_height=64,
+            max_width=768,
+        )
+        assert dom == PROFILE_TO_DOMAIN[prof]
+        assert img.mode == "RGB"
+        assert img.height == 64
+        assert 24 <= img.width <= 768
+
+
+def test_glyph_bank_composer_end_to_end(tmp_path: Path):
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    from mayek_ocr.data.glyph_bank_synth import (
+        _filename_to_char,
+        compose_glyph_bank_ink_mask,
+        generate_glyph_bank_dataset,
+        load_glyph_bank,
+    )
+    from mayek_ocr.unicode_grammar import MeeteiMayekVocab
+
+    assert _filename_to_char("U_ABC0") == "\uabc0"
+    assert _filename_to_char("ABC3_v2") == "\uabc3"
+
+    # Synthesize a tiny 1-shot glyph bank on white paper (sheet_to_font.py format)
+    bank_dir = tmp_path / "poknapham_style"
+    bank_dir.mkdir()
+    glyph_chars = ["\uabc3", "\uabc7", "\uabc0", "\uabe4", "\uabe9", "\uabe5", "\uabea", "\uabed"]
+    for idx, ch in enumerate(glyph_chars):
+        tile = np.full((64, 64), 255, dtype=np.uint8)
+        cv2.circle(tile, (32, 32), 14 + (idx % 4), 20, thickness=4)
+        cv2.imwrite(str(bank_dir / f"U_{ord(ch):04X}.png"), tile)
+
+    bank = load_glyph_bank(bank_dir)
+    assert len(bank) == len(glyph_chars)
+
+    vocab = MeeteiMayekVocab()
+    mask = compose_glyph_bank_ink_mask("ꯃꯤꯇꯩ ꯀꯥꯪ ꯀ꯭ꯃ", bank, vocab, random.Random(7), strict=True)
+    assert mask is not None and mask.ndim == 2 and mask.max() > 150
+
+    lines_file = tmp_path / "lines.txt"
+    lines_file.write_text("ꯃꯤꯇꯩ ꯀꯥꯪ\nꯀ꯭ꯃ ꯃꯤꯇꯩ\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    manifest = generate_glyph_bank_dataset(lines_file, bank_dir, out_dir, max_lines=2, seed=9, save_qa_sheet=True)
+    assert manifest.exists()
+    assert (out_dir / "qa_contact_sheet.png").exists()
+    recs = [line for line in manifest.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(recs) == 2
+
+
+def test_real_tsv_loading_and_30_70_bucket_mixing(tmp_path: Path):
+    pytest.importorskip("torch")
+    from PIL import Image
+    from mayek_ocr.data.dataset import BucketBatchSampler, DOMAIN_REAL_NEWSPAPER_MV, MeeteiLineDataset
+    from mayek_ocr.unicode_grammar import MeeteiMayekVocab
+
+    # Create 20 tiny synth images + 2 real TSV images
+    synth_dir = tmp_path / "synth"
+    (synth_dir / "images").mkdir(parents=True)
+    mf_lines = []
+    for i in range(20):
+        p = synth_dir / "images" / f"{i:03d}.jpg"
+        Image.new("RGB", (180, 64), (240, 240, 240)).save(p)
+        mf_lines.append(f'{{"image": "images/{i:03d}.jpg", "text": "ꯃꯤꯇꯩ ꯃꯌꯦꯛ", "width": 180, "height": 64, "domain_id": 3}}')
+    synth_mf = synth_dir / "manifest.jsonl"
+    synth_mf.write_text("\n".join(mf_lines) + "\n", encoding="utf-8")
+
+    real_dir = tmp_path / "real"
+    (real_dir / "crops").mkdir(parents=True)
+    for i in range(2):
+        Image.new("RGB", (200, 64), (200, 195, 185)).save(real_dir / "crops" / f"r{i}.png")
+    real_tsv = real_dir / "labels.tsv"
+    real_tsv.write_text(
+        "rel_path\tunicode_text\n"
+        "# comment line\n"
+        "crops/r0.png\tꯏꯪꯂꯤꯁ\n"
+        "crops/r1.png\tꯃꯅꯤꯄꯨꯔ\n",
+        encoding="utf-8",
+    )
+
+    vocab = MeeteiMayekVocab()
+    ds = MeeteiLineDataset(synth_mf, vocab=vocab, real_tsv_path=real_tsv, augment_real=True)
+    assert len(ds) == 22
+    assert sum(ds.real_flags) == 2
+    assert ds[20]["domain_id"] == DOMAIN_REAL_NEWSPAPER_MV
+
+    sampler = BucketBatchSampler(
+        ds.bucket_ids,
+        batch_size=8,
+        shuffle=True,
+        real_flags=ds.real_flags,
+        real_ratio=0.30,
+    )
+    epoch_idxs = [idx for batch in sampler for idx in batch]
+    real_drawn = sum(1 for idx in epoch_idxs if ds.real_flags[idx])
+    frac = real_drawn / len(epoch_idxs)
+    assert 0.25 <= frac <= 0.35, f"Expected ~0.30 real fraction, got {frac:.3f}"
+
+
+def test_warm_start_loads_weights_without_optimizer_state(tmp_path: Path):
+    torch = pytest.importorskip("torch")
+    from mayek_ocr.models.mayekformer import MayekFormer2D, MayekFormerConfig
+    from mayek_ocr.training.train import load_warm_start_weights
+    from mayek_ocr.unicode_grammar import MeeteiMayekVocab
+
+    vocab = MeeteiMayekVocab()
+    cfg = MayekFormerConfig(d_model=64, stem_channels=(16, 32, 48, 64), encoder_layers=1, encoder_heads=2, decoder_layers=1, decoder_heads=2, use_tps=False)
+    m1 = MayekFormer2D(cfg, vocab)
+    m2 = MayekFormer2D(cfg, vocab)
+
+    ckpt_path = tmp_path / "week1_best.pt"
+    torch.save({"epoch": 11, "best_acc": 0.9999, "model_state": m1.state_dict()}, ckpt_path)
+    load_warm_start_weights(m2, ckpt_path, torch.device("cpu"))
+
+    for (k1, v1), (k2, v2) in zip(m1.state_dict().items(), m2.state_dict().items()):
+        assert k1 == k2 and torch.equal(v1, v2)

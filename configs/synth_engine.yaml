@@ -1,11 +1,14 @@
-# Synthetic Data Engine Configuration (Colab CPU/NVMe -> Google Drive)
+# Synthetic Data Engine Configuration (Phase 1: Multi-Font + Newspaper + MV Subtitles)
 
 paths:
   drive_root: "/content/drive/MyDrive/MayekLens"
   work_root: "/content/work"
   fonts_dir: "/content/work/fonts"
+  custom_fonts_dir: "/content/drive/MyDrive/MayekLens/custom_fonts"
+  glyph_banks_dir: "/content/drive/MyDrive/MayekLens/glyph_banks"
+  bg_images_dir: "/content/drive/MyDrive/MayekLens/mv_backgrounds"
   corpus_file: "/content/work/corpus_mtei_lines.txt"
-  synth_out_dir: "/content/work/synth_week1"
+  synth_out_dir: "/content/work/synth_phase1"
 
 corpus:
   # Institutional native Meetei Mayek sources (strictly for OCR rendering & LM — NOT MT)
@@ -14,35 +17,56 @@ corpus:
       config: "20231101.mni"
       split: "train"
       text_field: "text"
-      max_docs: 8000
+      max_docs: 10000
     - name: "HuggingFaceFW/fineweb-2"
       config: "mni_Mtei"
       split: "train"
       text_field: "text"
       streaming: true
-      max_docs: 12000
+      max_docs: 15000
   min_chars: 3
   max_chars: 72
   max_words: 10
   min_mtei_ratio: 0.65
-  target_train_lines: 26000
-  target_val_lines: 2000
+  target_train_lines: 48000
+  target_val_lines: 3000
   rare_drill_ratio: 0.12         # Guarantees heavy coverage of Cheitap, Apun, Lonsum, Cheishing digits
 
 rendering:
   img_height: 64
   width_buckets: [128, 256, 384, 512, 768]
-  font_sizes: [26, 30, 34, 38, 42]
+  font_sizes: [26, 30, 34, 38, 42, 46]
   profiles:
-    clean_print: 0.20            # Crisp textbook/document baseline
-    textbook_photo: 0.50         # Book spine shade, camera tilt, uneven lighting, paper texture, blur, JPEG
-    signboard_wild: 0.30         # Colored backgrounds/text, glare, perspective warp, weathered noise
+    clean_print: 0.10            # Crisp digital/textbook baseline (preserves >=98% Noto accuracy)
+    textbook_photo: 0.20         # Book spine shade, camera tilt, uneven lighting, paper texture, JPEG
+    signboard_wild: 0.15         # Colored backgrounds/text, glare, perspective warp, weathered noise
+    newsprint: 0.30              # Condensed columns, halftone speckle, sepia/gray grain, bleed-through, rules
+    mv_subtitle: 0.25            # Thick outlines (2-5px), drop shadows/glow, gradient/neon fills, busy video BGs
   fonts:
+    - name: "NotoSansMeeteiMayek-Thin.ttf"
+      family: "NotoSansMeeteiMayek"
+      url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Thin.ttf"
+    - name: "NotoSansMeeteiMayek-Light.ttf"
+      family: "NotoSansMeeteiMayek"
+      url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Light.ttf"
     - name: "NotoSansMeeteiMayek-Regular.ttf"
+      family: "NotoSansMeeteiMayek"
       url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Regular.ttf"
     - name: "NotoSansMeeteiMayek-Medium.ttf"
+      family: "NotoSansMeeteiMayek"
       url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Medium.ttf"
     - name: "NotoSansMeeteiMayek-SemiBold.ttf"
+      family: "NotoSansMeeteiMayek"
       url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-SemiBold.ttf"
     - name: "NotoSansMeeteiMayek-Bold.ttf"
+      family: "NotoSansMeeteiMayek"
       url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Bold.ttf"
+    - name: "NotoSansMeeteiMayek-ExtraBold.ttf"
+      family: "NotoSansMeeteiMayek"
+      url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-ExtraBold.ttf"
+    - name: "NotoSansMeeteiMayek-Black.ttf"
+      family: "NotoSansMeeteiMayek"
+      url: "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Black.ttf"
+    - name: "Eeyek.ttf"
+      family: "Eeyek"
+      zip_url: "https://github.com/silnrsi/font-eeyek/releases/download/v2.000/Eeyek-2.000.zip"
