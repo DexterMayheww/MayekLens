@@ -5,6 +5,9 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
@@ -38,6 +41,7 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,8 +87,10 @@ fun CameraLensScreen(
     hasCameraPermission: Boolean,
     isScanning: Boolean,
     isModelWarming: Boolean,
+    hasLastResult: Boolean,
     onRequestPermission: () -> Unit,
     onSelectTextCrop: (crop: Bitmap, sourceLabel: String) -> Unit,
+    onReopenLastResult: () -> Unit,
     onPickPhoto: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -171,9 +177,14 @@ fun CameraLensScreen(
                     val providerFuture = ProcessCameraProvider.getInstance(ctx)
                     providerFuture.addListener({
                         val provider = providerFuture.get()
-                        val preview = Preview.Builder().build().also {
-                            it.setSurfaceProvider(surfaceProvider)
-                        }
+                        val resSelector = ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                            .build()
+                        val preview = Preview.Builder()
+                            .setResolutionSelector(resSelector)
+                            .build()
+                            .also { it.setSurfaceProvider(surfaceProvider) }
                         runCatching {
                             provider.unbindAll()
                             cameraRef = provider.bindToLifecycle(
@@ -234,34 +245,58 @@ fun CameraLensScreen(
                 .fillMaxWidth()
                 .offset { IntOffset(0, pillY) },
         ) {
-            Surface(
-                onClick = {
-                    if (isScanning) return@Surface
-                    val src = frozenBitmap ?: previewViewRef?.bitmap ?: return@Surface
-                    val crop = BitmapUtils.cropViewfinderBitmap(src, selection)
-                    onSelectTextCrop(crop, if (frozenBitmap != null) "Frozen Frame" else "Live Camera")
-                },
-                color = MayekColors.FrostedPill,
-                shape = RoundedCornerShape(50),
-                border = BorderStroke(1.2.dp, MayekColors.Teal.copy(alpha = 0.7f)),
-                shadowElevation = 8.dp,
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
+                Surface(
+                    onClick = {
+                        if (isScanning) return@Surface
+                        val src = frozenBitmap ?: previewViewRef?.bitmap ?: return@Surface
+                        val crop = BitmapUtils.cropViewfinderBitmap(src, selection)
+                        onSelectTextCrop(crop, if (frozenBitmap != null) "Frozen Frame" else "Live Camera")
+                    },
+                    color = MayekColors.FrostedPill,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.2.dp, MayekColors.Teal.copy(alpha = 0.7f)),
+                    shadowElevation = 8.dp,
                 ) {
-                    if (isScanning) {
-                        CircularProgressIndicator(
-                            color = MayekColors.Teal,
-                            strokeWidth = 2.2.dp,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text("Reading…", color = MayekColors.OnDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    } else {
-                        Icon(Icons.Rounded.TextFields, contentDescription = null, tint = MayekColors.Teal, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Select text", color = MayekColors.OnDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
+                    ) {
+                        if (isScanning) {
+                            CircularProgressIndicator(
+                                color = MayekColors.Teal,
+                                strokeWidth = 2.2.dp,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text("Reading…", color = MayekColors.OnDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Icon(Icons.Rounded.TextFields, contentDescription = null, tint = MayekColors.Teal, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Select text", color = MayekColors.OnDark, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                if (hasLastResult && !isScanning) {
+                    Surface(
+                        onClick = onReopenLastResult,
+                        color = MayekColors.FrostedPill,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, MayekColors.Hairline),
+                        shadowElevation = 6.dp,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
+                        ) {
+                            Icon(Icons.Rounded.Visibility, contentDescription = "View last result", tint = MayekColors.Teal, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Last", color = MayekColors.OnDark, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }

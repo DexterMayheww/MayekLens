@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Rotate90DegreesCw
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,12 +53,40 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mayeklens.ocr.ml.OcrResult
+import com.mayeklens.ocr.ml.TextBox
 import kotlin.math.max
+import kotlin.math.min
+
+private fun unrotateBoxToZero(box: TextBox, angleDeg: Int, orientedW: Int, orientedH: Int): TextBox {
+    val w = max(1, orientedW)
+    val h = max(1, orientedH)
+    return when (((angleDeg % 360) + 360) % 360) {
+        90 -> TextBox(
+            x0 = min(box.y0, box.y1),
+            y0 = max(0, w - max(box.x0, box.x1)),
+            x1 = max(box.y0, box.y1),
+            y1 = min(w, w - min(box.x0, box.x1)),
+        )
+        180 -> TextBox(
+            x0 = max(0, w - box.x1),
+            y0 = max(0, h - box.y1),
+            x1 = min(w, w - box.x0),
+            y1 = min(h, h - box.y0),
+        )
+        270 -> TextBox(
+            x0 = max(0, h - max(box.y0, box.y1)),
+            y0 = min(box.x0, box.x1),
+            x1 = min(h, h - min(box.y0, box.y1)),
+            y1 = max(box.x0, box.x1),
+        )
+        else -> box
+    }
+}
 
 /**
  * Interactive 4-corner Photo Crop screen launched right after picking an image via the bottom-left
- * `Add photo` button. Includes `Rotate 90°`, `Reset`, `Full Photo`, `Select text`, and visual
- * detected-line highlight preview.
+ * `Add photo` button. Includes `Rotate 90°`, `Reset`, `Full Photo`, `Select text`, and sub-pixel
+ * aligned detected-line highlight preview.
  */
 @Composable
 fun PhotoCropScreen(
@@ -67,6 +96,8 @@ fun PhotoCropScreen(
     showDetectedBoxes: Boolean,
     onRotateBitmap: () -> Unit,
     onRunOcr: (crop: Bitmap) -> Unit,
+    onClearResult: () -> Unit,
+    onReopenResult: () -> Unit,
     onClose: () -> Unit,
 ) {
     var selection by remember(bitmap) { mutableStateOf(NormalizedRect.DefaultPhoto) }
@@ -97,10 +128,33 @@ fun PhotoCropScreen(
                 }
             }
             Spacer(Modifier.width(12.dp))
-            Text("Crop & Select Text", color = MayekColors.OnDark, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Crop & Select Text",
+                color = MayekColors.OnDark,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (lastResult != null && lastResult.fullText.isNotBlank() && !isScanning) {
+                Surface(
+                    onClick = onReopenResult,
+                    color = MayekColors.TealDim,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, MayekColors.Teal.copy(alpha = 0.55f)),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Icon(Icons.Rounded.Visibility, contentDescription = null, tint = MayekColors.Teal, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("View result", color = MayekColors.Teal, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
 
-        // Photo canvas + interactive 4-corner reticle + optional detected box preview
+        // Photo canvas + interactive 4-corner reticle + exact ContentScale.Fit detected box preview
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -115,20 +169,27 @@ fun PhotoCropScreen(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // Optional detected text-line highlights on the cropped area (when orientation matched 0°)
-            if (showDetectedBoxes && lastResult != null && lastResult.detectedAngleDeg == 0 && lastResult.lines.isNotEmpty()) {
+            // Detected text-line highlights mapped strictly into the fitted image crop rectangle
+            if (showDetectedBoxes && lastResult != null && lastResult.lines.isNotEmpty()) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val left = selection.left * size.width
-                    val top = selection.top * size.height
-                    val selW = (selection.right - selection.left) * size.width
-                    val selH = (selection.bottom - selection.top) * size.height
-                    val sx = selW / max(1, lastResult.orientedWidth)
-                    val sy = selH / max(1, lastResult.orientedHeight)
+                    val geom = BitmapUtils.computeFittedCropGeometry(
+                        photoW = bitmap.width,
+                        photoH = bitmap.height,
+                        containerW = size.width,
+                        containerH = size.height,
+                        selection = selection,
+                    )
+                    val angle = ((lastResult.detectedAngleDeg % 360) + 360) % 360
+                    val cropW = if (angle == 90 || angle == 270) lastResult.orientedHeight else lastResult.orientedWidth
+                    val cropH = if (angle == 90 || angle == 270) lastResult.orientedWidth else lastResult.orientedHeight
+                    val sx = geom.screenWidth / max(1, cropW)
+                    val sy = geom.screenHeight / max(1, cropH)
                     for (ln in lastResult.lines) {
-                        val bx = left + ln.box.x0 * sx
-                        val by = top + ln.box.y0 * sy
-                        val bw = ln.box.width * sx
-                        val bh = ln.box.height * sy
+                        val b = unrotateBoxToZero(ln.box, angle, lastResult.orientedWidth, lastResult.orientedHeight)
+                        val bx = geom.screenLeft + b.x0 * sx
+                        val by = geom.screenTop + b.y0 * sy
+                        val bw = b.width * sx
+                        val bh = b.height * sy
                         drawRoundRect(
                             color = MayekColors.Teal.copy(alpha = 0.20f),
                             topLeft = Offset(bx, by),
@@ -148,7 +209,10 @@ fun PhotoCropScreen(
 
             LensSelectionOverlay(
                 selection = selection,
-                onSelectionChange = { selection = it },
+                onSelectionChange = { next ->
+                    selection = next
+                    if (lastResult != null) onClearResult()
+                },
                 isScanning = isScanning,
             )
         }
@@ -173,12 +237,18 @@ fun PhotoCropScreen(
                 CropToolPill(
                     icon = Icons.Rounded.Refresh,
                     label = "Reset",
-                    onClick = { selection = NormalizedRect.DefaultPhoto },
+                    onClick = {
+                        selection = NormalizedRect.DefaultPhoto
+                        if (lastResult != null) onClearResult()
+                    },
                 )
                 CropToolPill(
                     icon = Icons.Rounded.CropFree,
                     label = "Full Photo",
-                    onClick = { selection = NormalizedRect.FullPhoto },
+                    onClick = {
+                        selection = NormalizedRect.FullPhoto
+                        if (lastResult != null) onClearResult()
+                    },
                 )
             }
 

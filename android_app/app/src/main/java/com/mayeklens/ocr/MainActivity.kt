@@ -136,6 +136,8 @@ class MainActivity : ComponentActivity() {
                             activeResult = null
                         },
                         onRunOcr = { crop -> runOcrOnCrop(crop, "Gallery Photo") },
+                        onClearResult = { activeResult = null },
+                        onReopenResult = { showResultSheet = true },
                         onClose = {
                             currentPhoto.recycle()
                             selectedPhoto = null
@@ -147,8 +149,10 @@ class MainActivity : ComponentActivity() {
                         hasCameraPermission = hasCameraPerm,
                         isScanning = isScanning,
                         isModelWarming = isModelWarming,
+                        hasLastResult = activeResult != null && activeResult!!.fullText.isNotBlank(),
                         onRequestPermission = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
                         onSelectTextCrop = { crop, label -> runOcrOnCrop(crop, label) },
+                        onReopenLastResult = { showResultSheet = true },
                         onPickPhoto = {
                             photoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)

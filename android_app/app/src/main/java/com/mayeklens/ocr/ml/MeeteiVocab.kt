@@ -80,72 +80,68 @@ class MeeteiVocab(
     }
 
     /**
-     * Enforces canonical Meetei Mayek orthotactic rules:
-     * - No combining Cheitap / Nung / Lum / Apun at string start or directly after space/punctuation.
-     * - At most one vocalic Cheitap (U+ABE3..U+ABEA) per base consonant.
-     * - Canonical order: Base -> [Cheitap] -> [Nung U+ABEA] -> [Lum U+ABEC] -> [Apun U+ABED].
+     * Exact Kotlin mirror of `src/mayek_ocr/unicode_grammar.py` (`is_valid_next_token` + `repair_orthotactics`):
+     * - Canonicalizes reversed mark order `LUM + NUNG` -> `NUNG + LUM`.
+     * - Vocalic Cheitap (U+ABE3..U+ABE9) MUST directly follow a Mapi base letter.
+     * - Nung (U+ABEA) can follow a Mapi base letter OR a vocalic Cheitap.
+     * - Lum Iyek (U+ABEC) can follow Mapi, Lonsum, Vocalic Cheitap, or Nung (never doubled).
+     * - Apun Iyek (U+ABED) MUST directly follow a Mapi letter (no chained triple-Apun),
+     *   must be followed by a Mapi consonant, and any trailing dangling Apun is stripped.
      */
     fun repairOrthotactics(input: String): String {
         if (input.isEmpty()) return ""
-        val out = StringBuilder(input.length)
-        var hasBase = false
-        var hasCheitap = false
-        var hasNung = false
-        var hasLum = false
+        val normalized = input
+            .replace("\u200B", "")
+            .replace("\u200C", "")
+            .replace("\u200D", "")
+            .replace("\uFEFF", "")
+            .replace("$LUM_CHAR$NUNG_CHAR", "$NUNG_CHAR$LUM_CHAR")
 
-        for (ch in input) {
-            when {
-                isMapi(ch) -> {
-                    out.append(ch)
-                    hasBase = true
-                    hasCheitap = false
-                    hasNung = false
-                    hasLum = false
-                }
-                isLonsum(ch) -> {
-                    out.append(ch)
-                    hasBase = false
-                    hasCheitap = false
-                    hasNung = false
-                    hasLum = false
-                }
-                isVocalicCheitap(ch) -> {
-                    if (hasBase && !hasCheitap) {
-                        out.append(ch)
-                        hasCheitap = true
-                    }
-                }
-                ch == NUNG_CHAR -> {
-                    if (hasBase && !hasNung) {
-                        out.append(ch)
-                        hasNung = true
-                    }
-                }
-                ch == LUM_CHAR -> {
-                    if (hasBase && !hasLum) {
-                        out.append(ch)
-                        hasLum = true
-                    }
-                }
-                ch == APUN_CHAR -> {
-                    if (hasBase && out.isNotEmpty() && out.last() != APUN_CHAR) {
-                        out.append(ch)
-                        hasBase = false
-                        hasCheitap = false
-                        hasNung = false
-                        hasLum = false
-                    }
-                }
-                else -> {
-                    out.append(ch)
-                    hasBase = false
-                    hasCheitap = false
-                    hasNung = false
-                    hasLum = false
-                }
+        val out = StringBuilder(normalized.length)
+        for (ch in normalized) {
+            if (isValidNextChar(out, ch)) {
+                out.append(ch)
             }
         }
+        while (out.isNotEmpty() && out[out.length - 1] == APUN_CHAR) {
+            out.deleteCharAt(out.length - 1)
+        }
         return out.toString().trim().replace(Regex("\\s+"), " ")
+    }
+
+    private fun isValidNextChar(prefix: CharSequence, next: Char): Boolean {
+        val prev: Char? = if (prefix.isNotEmpty()) prefix[prefix.length - 1] else null
+
+        // 1. Vocalic Cheitap (U+ABE3..U+ABE9) MUST directly follow a Mapi base letter.
+        if (isVocalicCheitap(next)) {
+            return prev != null && isMapi(prev)
+        }
+
+        // 2. Nung (U+ABEA) can follow a Mapi base letter OR a vocalic Cheitap.
+        if (next == NUNG_CHAR) {
+            return prev != null && (isMapi(prev) || isVocalicCheitap(prev))
+        }
+
+        // 3. Lum Iyek (U+ABEC) can follow Mapi, Lonsum, Vocalic Cheitap, or Nung (not doubled).
+        if (next == LUM_CHAR) {
+            return prev != null && (
+                isMapi(prev) || isLonsum(prev) || isVocalicCheitap(prev) || prev == NUNG_CHAR
+            )
+        }
+
+        // 4. Apun Iyek (U+ABED) MUST follow a Mapi letter (never doubled, no chained C1+꯭+C2+꯭).
+        if (next == APUN_CHAR) {
+            if (prev == null || !isMapi(prev)) return false
+            if (prefix.length >= 2 && prefix[prefix.length - 2] == APUN_CHAR) return false
+            return true
+        }
+
+        // 5. After Apun Iyek (U+ABED), the next character MUST be a Mapi consonant.
+        if (prev == APUN_CHAR) {
+            return isMapi(next)
+        }
+
+        return true
     }
 
     companion object {

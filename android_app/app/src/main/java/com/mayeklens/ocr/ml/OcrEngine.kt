@@ -95,11 +95,16 @@ class OcrEngine(private val appContext: Context) {
                 val rawLines = ArrayList<OcrLine>(oriented.boxes.size)
 
                 for (box in oriented.boxes) {
-                    val crop = OrientationDetector.safeCrop(oriented.bitmap, box) ?: continue
-                    val pred = try {
-                        rec.recognizeLine(crop, useUltraRefine = useUltra)
-                    } finally {
-                        if (crop !== oriented.bitmap) crop.recycle()
+                    val cached = if (!useUltra) oriented.cachedPredictions[box] else null
+                    val pred = if (cached != null) {
+                        cached
+                    } else {
+                        val crop = OrientationDetector.safeCrop(oriented.bitmap, box) ?: continue
+                        try {
+                            rec.recognizeLine(crop, useUltraRefine = useUltra)
+                        } finally {
+                            if (crop !== oriented.bitmap) crop.recycle()
+                        }
                     }
                     if (pred.text.isNotBlank()) {
                         rawLines.add(OcrLine(box, pred.text, pred.confidence))
