@@ -3,8 +3,9 @@
 > [!NOTE]
 > **Document Role (Archived Master Technical Blueprint for Thesis / Project Submission):**  
 > This document preserves the complete original first-principles architectural design, 56-character Meetei Mayek Unicode specification, tensor flow, loss formulation, 3-stage training + Dual-Head EMA semi-supervised plan, and component breakdown.  
-> - **Milestone 0 / Core Architecture Status:** **COMPLETED** in ~4 hours (commit `01d39f8`, `31/31 pytest` passing, `99.99%` val Char Acc on `NotoSansMeeteiMayek`).  
-> - **Active AI-Paced Roadmap (Newspaper/MV Font Training + Offline Google Lens OCR Android App):** See [MOBILE_OCR_AND_TRAINING_ROADMAP.md](MOBILE_OCR_AND_TRAINING_ROADMAP.md) and [../HANDOFF.md](../HANDOFF.md).
+> - **Milestone 0 / Core Architecture Status:** **COMPLETED** (`01d39f8`, `99.99%` val Char Acc on `NotoSansMeeteiMayek`).  
+> - **Latest Shipped Release (`v2.2.0`):** Multi-font (`Noto`/`Eeyek`/`RATHA99`/`rathayek`) `MayekFormer-2D v2.2` (`99.73%` val acc, `0.35%` DiacER, `100.00%` INT8 ONNX parity) + pure-Kotlin integral-image multi-column newspaper layout engine + offline `MayekLens-OCR-v2.2-arm64-v8a.apk` (`56.90 MiB`, `47/47 pytest`).  
+> - **Active Roadmap & Metrics Archive:** See [MOBILE_OCR_AND_TRAINING_ROADMAP.md](MOBILE_OCR_AND_TRAINING_ROADMAP.md), [metrics_archive.json](metrics_archive.json), [hod_proposal_brief.md](hod_proposal_brief.md), and [../HANDOFF.md](../HANDOFF.md).
 
 ## Goal Description
 

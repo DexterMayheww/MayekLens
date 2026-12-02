@@ -6,10 +6,10 @@
 ## Goal Description
 
 Build Manipur's strongest open, **offline-capable Meetei Mayek (`U+ABC0–U+ABFF`) OCR engine and Google Lens-style Android app** for a solo NIELIT Imphal B.Tech Final-Year Project:
-- **Printed digital/textbook text:** `>=97%` Character Accuracy (**Achieved: `99.99%` clean / `99.74%` textbook photo**)
-- **Newspapers (*Poknapham*, *Sangai Express*, *Hueiyen Lanpao*) & Manipuri Music Video subtitles:** `>=88–95%` Character Accuracy (**Achieved on multi-font val: `98.77%` newsprint / `99.23%` MV subtitle; field-tested `98% conf` on real Hueiyen Lanpao newsprint**)
+- **Printed digital/textbook text:** `>=97%` Character Accuracy (**Achieved: `99.99%` clean / `99.74%` textbook photo; `100.00%` exact on real dark-mode `NotoSans1.jpeg`**)
+- **Newspapers (*Poknapham*, *Sangai Express*, *Hueiyen Lanpao*) & Manipuri Music Video subtitles:** `>=88–95%` Character Accuracy (**Achieved on `v2.2` multi-font val: `99.73%` Ultra / `99.71%` Fast-CTC, `DiacER = 0.35%`; real Hueiyen Lanpao 1-col `99.52% conf` & 3-col `99.30% conf` across 59 lines**)
 - **Unseen legible handwriting (Phase 3):** `>=90%` Character Accuracy
-- **Standalone Offline Android App (Redmi Note 8 Pro — Helio G90T, 6 GB RAM, ~1 GB free storage):** Pure **OCR-only** Google Lens-style full-screen camera app (`<= 80 MB` APK, zero bundled MT weights — **Built: `56.89 MB` `arm64-v8a` APK**).
+- **Standalone Offline Android App (Redmi Note 8 Pro — Helio G90T, 6 GB RAM, ~1 GB free storage):** Pure **OCR-only** Google Lens-style full-screen camera app (`<= 80 MB` APK, zero bundled MT weights — **Built: `56.90 MiB` `arm64-v8a` APK `v2.2.0`**).
 
 ---
 
@@ -33,8 +33,8 @@ Build Manipur's strongest open, **offline-capable Meetei Mayek (`U+ABC0–U+ABFF
 | **Phase 1: Newspaper & Music-Video Font Generalization (`v2.1`)** | **COMPLETE (`f8ab1ce`)** | Found exact Hueiyen Lanpao (`RATHA99.TTF`, `RATHA.TTF`) & MV/signboard (`rathayek.TTF`) fonts + SIL `Eeyek-Regular.ttf` + 8 weights of `NotoSansMeeteiMayek`. Audited 56-char `RATHA99` keymap. Generated **47,999 train / 3,000 val** multi-font lines (`newsprint`, `mv_subtitle`, `textbook_photo`, `signboard_wild`, `clean_print`, archived `synth_phase1.tar` `392.3 MB`). Warm-started 14 epochs on T4 -> **`99.58%` Ultra / `99.56%` Fast-CTC (`DiacER=0.50%`)**. |
 | **Phase 2: Mobile ONNX INT8 & Offline Lens Android App** | **COMPLETE (`f8ab1ce`)** | Opset-17 + Dynamic `QUInt8` ONNX export (`scripts/export_onnx_mobile.py`) with **zero accuracy loss** (`99.65%` App INT8 vs `99.64%` PyTorch FP32, `99.6%` exact line match). Full native Kotlin + Jetpack Compose + CameraX app (`android_app/`) compiled on Colab into `MayekLens-OCR-v2.1-arm64-v8a.apk` (`56.89 MB`). |
 | **Phase 2.1: On-Device Pipeline Fixes & Parity (`v2.1.1`)** | **COMPLETE (`5451e24`)** | Fixed all 6 field-test bugs verified via `scripts/verify_mobile_pipeline.py` (`43/43 pytest` passing): (1) median-edge right-padding + safe grayscale dark-mode auto-inversion + dynamic mult-of-32 widths (~20% faster, `99.63%` acc), (2) BGR DBNet + 2×2 dilation + pre-recognition horizontal line merging + 45%-overlap sub-glyph island absorption, (3) sub-pixel `ContentScale.Fit` box overlay alignment (`BitmapUtils.computeFittedCropGeometry`), (4) fast-path top-2 orientation early-exit & prediction caching, (5) `MeeteiVocab.kt` 1:1 `unicode_grammar.py` parity + 1-tap `"View result"` pill. Built `MayekLens-OCR-v2.1.1-arm64-v8a.apk` (`56.89 MB`) -> field-tested **`98% conf`** on real Hueiyen Lanpao newsprint! |
-| **Phase 2.2: Multi-Column Newspaper Layout, Punctuation/Cheitap & Noto `Apun+Unap` (`v2.2`)** | **NEXT (Priority #1)** | Root-caused from `v2.1.1` Redmi Note 8 Pro field tests: (1) **Vertical-gutter XY-cut multi-column newspaper detector** separating banner headlines from 2–4 body columns so columns read top-to-bottom without horizontal merging/squeezing, (2) fix `corpus_builder.py` stripping `꯫` & missing newspaper punctuation (`,`, `.`, `:`, `(`, `)`, `-`, decimal Meetei numbers) + allow Latin punctuation runs in `RATHA99`, (3) add dedicated **Noto Sans `Apun Iyek (꯭)` + `Unap (ꯨ)`** minimal-pair drills (`C1+꯭+C2` vs `C1+꯭+C2+ꯨ`) & guard against heavy erosion/downsampling blur, (4) warm-start fine-tune `v2.2` + tune `Ultra Refine` (`conf<0.72`, `maxPasses=1`) & zero-overlap `midY` vertical clamping -> ship `MayekLens-OCR-v2.2-arm64-v8a.apk`. |
-| **Phase 3: Handwriting Expansion & Thesis/Paper Polish** | **LATER** | Collect 30+ filled A4 handwriting sheets via `sheet_to_font.py` + real notebook crops, run Stage 2 fine-tuning + Stage 3 Dual-Head EMA semi-supervised self-training, CRNN/SVTR baseline ablation tables, NIELIT Imphal thesis documentation. |
+| **Phase 2.2: Multi-Column Newspaper Layout, Punctuation/Cheitap & Noto `Apun+Unap` (`v2.2.0`)** | **COMPLETE (`acf9cea`)** | Solved all 4 field findings from `v2.1.1`: (1) **Pure-Kotlin `O(W·H)` 2D integral-image ink projection + vertical-gutter detection + row-aware DBNet foreground carving before BFS** (zero OpenCV; cleanly separates `Newspaper2.jpeg` into **59 lines**: `2` top banners + `19` Col 0 + `19` Col 1 + `19` Col 2 with 3 anti-false-split guards), (2) preserved end-line & mid-line `꯫` (`35.3%` of lines) + Manipuri datelines/decimals/punctuation + `LegacyKeymap.split_legacy_runs()` for `RATHA99` Latin decimals + `2×2`-capped erosion + tight-crop newsprint & adjacent-line peek augmentations, (3) `Apun+Unap` minimal-pair drills (`20.2%` of lines, `55%` Noto-weighted) + progressive `2×` mipmap downsampling (`0.00%` DiacER on Noto minimal pairs), (4) 7-epoch T4 warm-start (`99.73%` Ultra / `99.71%` Fast-CTC, `DiacER=0.35%`, **`100.00%` INT8 ONNX exact parity**, `99.65%` zero-regression on `synth_phase1/val`) + `3×` faster Ultra Refine (`conf<0.72`, `maxPasses=1`, cache reuse `>=0.90`) -> built `MayekLens-OCR-v2.2-arm64-v8a.apk` (`56.90 MiB`, **`47/47 pytest`**). |
+| **Phase 3: Handwriting Expansion, MT Post-Training & Thesis/Paper Publication** | **NEXT** | (1) Present engaging technical showcase paper & live Redmi Note 8 Pro demo to NIELIT Imphal HoD for institutional backing; (2) Collect 30–50+ filled 56-char ArUco A4 handwriting sheets via campus drive + real notebook/signboard crops; (3) Run Stage 2 real fine-tuning + Stage 3 Dual-Head EMA semi-supervised self-training + `CRNN`/`SVTR-Tiny` baseline ablations; (4) Optional cloud/companion post-trained `IndicTrans2` (`9×` `Aksharamukha` BPCC bridge) & `Qwen3.5-4B` LoRA ablation; (5) Complete NIELIT Imphal B.Tech thesis & ICDAR/ACL/ICML workshop manuscript. |
 
 ---
 
@@ -76,9 +76,22 @@ Quantizing only `MatMul`/`Gemm` (Transformer + SwiGLU + TriBand projections) to 
 | MV Yellow Subtitle on Dark Scene | 7 boxes, `94.84%` acc, `15.79%` DiacER | **6 boxes, `100.00%` acc, `0.00%` DiacER** (`inv=0/6`) |
 | Dynamic Mult-of-32 Width (300 Val Lines) | Fixed buckets: `99.63%`, `298.4 ms` mean | **Dyn32: `99.63%`, `237.6 ms` mean (~20% faster)** |
 
+### 4. Phase 2.2 (`v2.2.0`) Verification Summary (`docs/metrics_archive.json`)
+
+| Evaluation Suite | Result |
+| :--- | :--- |
+| `synth_phase22/val` (`2,500` lines: `35.3%` `꯫`, `20.2%` `Apun+Unap`, tight newsprint + punct) | **CTC `99.71%`** (`DiacER = 0.35%`) \| **Ultra `99.73%`** (`DiacER = 0.33%`) |
+| ONNX INT8 vs PyTorch FP32 (`250` val samples, all 5 buckets + Refine) | **`100.00%` exact string agreement** (`cer_delta = 0.0`, `99.84%` CharAcc) |
+| Zero-regression on `synth_phase1/val` (`n = 300`) | **`99.65%` CharAcc** (`0.43%` DiacER) |
+| Noto Sans `Apun+Unap` minimal pairs (Regular/Medium/Bold, Light & Dark) | **`0.00%` DiacER** (`100%` discrimination of `C1+꯭+C2+ꯨ` vs `C1+꯭+C2`) |
+| 4 Synthetic UI & MV Scenarios (`#000000`, `#121212`, `#FFFFFF`, MV Yellow) | **`100.00%` CharAcc / `0.00%` DiacER** (`6/6` boxes on all 4) |
+| Real `NotoSans1.jpeg` (dark-mode Android screenshot) | **`99.93%` conf** (`6/6` lines exact, incl. `ꯁ꯭ꯀꯨꯜ/ꯃꯍꯩ ꯇꯝꯐꯝꯁꯪꯁꯤꯡꯗ`) |
+| Real `Newspaper1.jpeg` (1-col Hueiyen Lanpao clipping) | **`99.52%` conf** (`19/19` lines, mid-line `꯫`, decimals, `ꯨ` restored) |
+| Real `Newspaper2.jpeg` (3-col Hueiyen Lanpao + 2-line banner) | **`99.30%` conf** (`59/59` lines: `2` banner + `19` Col 0 + `19` Col 1 + `19` Col 2) |
+
 ---
 
-## Engineering Lessons Learned (Redmi Note 8 Pro Field Tests — `v2.1` & `v2.1.1`)
+## Engineering Lessons Learned (Redmi Note 8 Pro Field Tests — `v2.1` -> `v2.2.0`)
 
 1. **ONNX Export Portability Gotchas (Solved in `v2.1`):**
    - `torch.eye(l, dtype=torch.bool)` emits `EyeLike(9)` with bool dtype, unsupported on ONNX Runtime CPU; precomputing an `eye_tbl` buffer eliminates it cleanly.
@@ -87,8 +100,8 @@ Quantizing only `MatMul`/`Gemm` (Transformer + SwiGLU + TriBand projections) to 
    - Replacing hardcoded `Color.WHITE` padding with rightmost-4-column median-edge RGB padding (`dataset.py:89`) + safe grayscale dark-mode inversion eliminated trailing digit hallucinations completely (`83.10% -> 100.00%`).
    - Switching `ch_PP-OCRv3_det_infer.onnx` to **BGR**, adding 2×2 dilation, merging horizontal fragments BEFORE cropping, and absorbing 45%-overlapping tiny sub-glyph/diacritic islands turned fragmented word slices into unbroken lines (`rathayek` `9 -> 3` lines, `91.51% -> 99.06%`).
    - Mapping overlay boxes via a shared `BitmapUtils.computeFittedCropGeometry()` helper fixed letterbox drift to sub-pixel precision.
-3. **Multi-Column Newspaper Layout & Rare Diacritic/Punctuation Findings (Scoped for `v2.2`):**
-   - **Multi-column gutters:** `v2.1.1` achieved `98% conf` on single-column Hueiyen Lanpao newsprint (`Newspaper1.jpeg`), but on 3-column articles (`Newspaper2.jpeg`), horizontal merging (`maxGapRatio = 1.85f`) bridged narrow column gutters. Vertical-gutter XY-cut column segmentation before horizontal merging fixes both reading order and 3× glyph horizontal resolution.
-   - **Cheikhei (`꯫`) & Newspaper Punctuation:** `corpus_builder.py:49` (`_SENT_SPLIT_RE`) stripped `꯫` from natural training sentences, and `RATHA99_FORBIDDEN_PASSTHROUGH` dropped lines with decimal `.` / ASCII digits. Preserving mid-line `꯫`, adding newspaper punctuation drills (`,`, `.`, `:`, `(`, `)`, `-`), and routing Latin punctuation through fallback fonts in `RATHA99` closes this gap cleanly.
-   - **Noto Sans `Apun Iyek (꯭)` + `Unap (ꯨ)`:** In Noto Sans Meetei Mayek, *Unap* (`ꯨ`) sits directly against the *Apun* (`꯭`) underline bar, and Phase 1 had only ~25 (`~0.05%`) Noto examples of `C1+꯭+C2+ꯨ`. Targeted minimal-pair drills (`C1+꯭+C2` vs `C1+꯭+C2+ꯨ`), guarded morphological erosion, and sharper crop downsampling address this directly in `v2.2`.
-   - **Ultra Refine Speed:** Tightening `Ultra Refine` from `conf < 0.85` / 2 passes to `conf < 0.72` / 1 pass with cache reuse cuts mobile Ultra latency by ~3× (while `Fast CTC` remains the high-speed default with identical `99.65%` accuracy).
+3. **Pixel-Gutter Multi-Column Carving, Asymmetric Headroom & Data Realism (Solved in `v2.2.0`):**
+   - **Pre-BFS gutter carving:** Box-only XY-cut fails on dense 3-column newsprint because DBNet's own `prob_map` + `2×2` dilation bridges narrow column gutters before BFS. Computing a local ink map via `O(W·H)` 2D integral image and carving verified vertical gutters out of `fg` *before* BFS (while leaving full-width headlines intact) solved 3-column reading order cleanly (`59/59` lines on `Newspaper2.jpeg`). Adding 3 anti-false-split guards (`minGw >= max(11px, 0.014*cspan)`, `>= 45%` active row coverage per column, `>= 3` lines in `>= 2` columns) kept ragged-right 1-column paragraphs at `100.00%` accuracy.
+   - **Asymmetric headroom for *Unap* (`ꯨ`):** Over-aggressive `midY` vertical clamping sliced off Meetei Mayek's low *Unap* (`ꯨ`) descenders on tight newsprint. Asymmetric headroom (`padTop=0.24*h`, `padBot=0.28*h`) that never shrinks inside core box bounds plus tight-crop / adjacent-line-peek synthetic training restored *Unap* recall without neighbor bleed.
+   - **Legacy-font Latin run splitting & preserved `꯫`:** Splitting `RATHA99` forbidden passthrough chars (`.`, `!`, `0-9`) to `latin_font` while preserving natural mid-line `꯫` (`35.3%` of lines) and `Apun+Unap` minimal pairs (`20.2%`) drove `v2.2` to `99.73%` val accuracy (`0.35%` DiacER) and `0.00%` DiacER on Noto `Apun+Unap`.
+   - **Ultra Refine speed:** Tightening `Ultra Refine` to `conf < 0.72` / `maxPasses = 1` with orientation cache reuse (`>= 0.90` conf) cut mobile Ultra latency ~3× while keeping `Fast CTC (Recommended)` as the default.

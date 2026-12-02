@@ -36,24 +36,29 @@ Rather than wrapping a generic 1D Latin OCR model (`CRNN` / `Tesseract`)—which
 
 ---
 
-## 3. Live Week-1 Proof-of-Concept Ready for Immediate Demonstration
+## 3. Working Prototypes & Verified Milestones Ready for Live Demonstration
 
-Before requesting institutional backing, we have already built and verified **3 tangible deliverables**:
-1. **Live Web Lens Demo (`MayekLens PoC`):** Upload any printed Meetei Mayek textbook/signboard photo on a phone/laptop → live script-agnostic line detection → `MayekFormer-2D v2` OCR → in-place AR translation overlay (`English` / `Hindi` / `Bengali Script`).
-2. **Side-by-Side Failure Audit:** Live proof comparing `MayekFormer-2D v2` against `EasyOCR` and `Tesseract` on the same Imphal photos.
-3. **Live 56-Char ArUco Sheet Extractor:** Print our single-page A4 sheet (color or B&W), write with a normal black/blue pen, snap a phone photo, and watch all 56 glyphs rectify and extract automatically.
+Before requesting institutional backing, we have already engineered, trained, quantized, and field-tested **4 tangible deliverables** (all backed by `47/47` automated unit/parity tests and archived experimental logs in `docs/metrics_archive.json`):
+
+1. **Standalone Offline Android Lens App (`MayekLens-OCR-v2.2-arm64-v8a.apk`, `56.90 MiB`, Zero Internet Required):**
+   - Runs **100% offline** on a mid-range Redmi Note 8 Pro (`Helio G90T`, `6 GB RAM`) via `onnxruntime-android` Dynamic `QUInt8` (`30.31 MiB` Fast-CTC + `4.87 MiB` Ultra-Refine + `2.32 MiB` DBNet) with **100.00% exact string parity** against PyTorch FP32 (`cer_delta = 0.0`, `99.84%` val accuracy).
+   - Features a pure-Kotlin `O(W·H)` integral-image **multi-column newspaper layout engine** (zero OpenCV), auto-orientation (`0°/90°/180°/270°`), safe dark-mode UI auto-inversion, and Meiteilon sentence/paragraph reconstruction.
+   - **Verified on real physical clippings & multi-font validation:** **`99.73%`** multi-font validation accuracy (`0.35%` DiacER across `Noto`, `Eeyek`, `RATHA99` Hueiyen Lanpao newsprint, and `rathayek` MV subtitles), **`100.00%`** on dark/light UI & MV yellow subtitles, **`99.93%` conf** (`100%` exact) on dark-mode Noto Sans (`Apun+Unap` collision solved), **`99.52%` conf** on 1-column Hueiyen Lanpao newsprint, and **`99.30%` conf** across all **59 lines** (`2` headline banners + `3` body columns) of a 3-column Hueiyen Lanpao article.
+2. **Colab-Hosted Web Lens PoC (`demo/hod_poc_app.py`):** Interactive web demo showcasing OCR + in-place AR translation overlay (`English` / `Hindi` / `Bengali Script`).
+3. **Side-by-Side Failure Audit:** Live proof comparing `MayekFormer-2D v2.2` against `EasyOCR`, `Tesseract`, and Google Lens on the same Imphal newspaper clippings and signage.
+4. **Live 56-Char ArUco Handwriting Sheet Extractor (`scripts/generate_font_sheet.py` + `sheet_to_font.py`):** Print our single-page A4 sheet (color or B&W), write with a normal pen, snap a phone photo, and watch all 56 glyphs rectify and extract automatically in seconds.
 
 ---
 
 ## 4. 7-Month Roadmap & Target Benchmarks (`Dec 2026 – June 2027`)
 
-| Phase | Timeline | Key Milestones & Quantitative Targets |
+| Phase | Timeline / Status | Key Milestones & Quantitative Targets |
 | :--- | :--- | :--- |
-| **Phase 0 (Done)** | Dec 2026 (Wk 1) | `MayekFormer-2D v2` architecture, 56-char ArUco sheet pipeline, live printed Lens PoC. |
-| **Phase 1A: Data Engine** | Dec 2026 – Jan 2027 | Collect **30–50+ student handwritten font sheets** via campus drive + 250K–300K synthetic lines (`wikimedia` + `FineWeb-2 mni_Mtei`). Train Stage-1 `MayekFormer-2D` vs. `CRNN` & `SVTR-Tiny` baselines. |
-| **Phase 1B: Real & Semi-Sup** | Feb – Mar 2027 | Curate **NIELIT Imphal Benchmark** (30–50 real notebooks, BOSEM textbooks, 300+ Imphal signboards; strict unseen-writer split). Stage-2 fine-tune + Stage-3 Dual-Head EMA self-training + `YOLOv11-OBB` detector + script router (`mni_Mtei`/`mni_Beng`/`en`). **Targets:** `>=95%` Printed Char Acc, `>=90%` Signboard & Unseen-Handwriting Char Acc. |
-| **Phase 2: Post-Trained MT & AR App** | Apr – May 2027 | Post-train `IndicTrans2` (using 9× `Aksharamukha` BPCC bridge + OCR noise) + `Qwen3.5-4B` BF16 LoRA ablation; ship real-time Google Lens AR-overlay mobile/web app. |
-| **Phase 3: Publication & Viva** | June 2027 | Complete ablation tables, NIELIT Imphal thesis, and research manuscript targeting **ICDAR / ACL / ICML Workshop** & BHASHINI/MeitY open release. |
+| **Phase 0–2.2 (Shipped)** | **COMPLETE (`v2.2.0`)** | `MayekFormer-2D v2.2` (`21.85M` params, `99.73%` multi-font val acc, `0.35%` DiacER), legacy `RATHA99`/Hueiyen Lanpao & MV synthetic engine, 56-char ArUco sheet pipeline, INT8 ONNX (`100%` exact parity), pure-Kotlin multi-column offline Android app (`56.90 MiB` APK). |
+| **Phase 3A: Campus Handwriting Engine** | Dec 2026 – Jan 2027 | Collect **30–50+ student handwritten font sheets** via NIELIT Imphal campus drive + 250K–300K balanced printed/handwriting synthetic lines (`wikimedia` + `FineWeb-2 mni_Mtei`). Train Stage-1 `MayekFormer-2D` vs. `CRNN` & `SVTR-Tiny` baselines. |
+| **Phase 3B: Real & Semi-Sup Benchmark** | Feb – Mar 2027 | Curate **NIELIT Imphal Benchmark** (30–50 real notebooks, BOSEM textbooks, 300+ Imphal signboards; strict unseen-writer split). Stage-2 fine-tune + Stage-3 Dual-Head EMA self-training + `YOLOv11-OBB` detector + script router (`mni_Mtei`/`mni_Beng`/`en`). **Targets:** `>=95%` Printed Char Acc (already exceeded at `99.73%`), `>=90%` Signboard & Unseen-Handwriting Char Acc. |
+| **Phase 4: Post-Trained MT & AR Lens** | Apr – May 2027 | Post-train `IndicTrans2` (using 9× `Aksharamukha` BPCC bridge + OCR noise) + `Qwen3.5-4B` BF16 LoRA ablation; add optional cloud/companion real-time AR translation overlay to the offline OCR app. |
+| **Phase 5: Publication & Viva** | June 2027 | Complete ablation tables, NIELIT Imphal B.Tech thesis, and research manuscript targeting **ICDAR / ACL / ICML Workshop** & BHASHINI/MeitY open release. |
 
 ---
 
