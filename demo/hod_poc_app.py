@@ -111,6 +111,7 @@ class MayekTranslator:
         self._it2_model = None
         self._it2_tok = None
         self._it2_proc = None
+        self._it2_use_cache = True
         self._nllb_model = None
         self._nllb_tok = None
         self._init_backends()
@@ -191,10 +192,14 @@ class MayekTranslator:
         if self._it2_model is not None and target_lang == "eng_Latn":
             batch = self._it2_proc.preprocess_batch(active_texts, src_lang="mni_Mtei", tgt_lang="eng_Latn")
             enc = self._it2_tok(batch, truncation=True, padding="longest", return_tensors="pt").to(self.device)
-            try:
-                gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4, use_cache=True)
-            except Exception as exc:
-                print(f"[Translator] IndicTrans2 generate(use_cache=True) failed ({exc}); retrying use_cache=False.")
+            if self._it2_use_cache:
+                try:
+                    gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4, use_cache=True)
+                except Exception as exc:
+                    print(f"[Translator] IndicTrans2 generate(use_cache=True) failed ({exc}); switching to use_cache=False.")
+                    self._it2_use_cache = False
+                    gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4, use_cache=False)
+            else:
                 gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4, use_cache=False)
             decoded = self._it2_tok.batch_decode(gen, skip_special_tokens=True)
             return _scatter(self._it2_proc.postprocess_batch(decoded, lang="eng_Latn"))
@@ -236,12 +241,22 @@ class MayekLensPoC:
         model.eval()
         return model
 
-    def _get_easyocr(self):
+    def _get_craft(self):
+        if self._craft_reader is None:
+            import easyocr  # type: ignore
+
+            # Script-agnostic CRAFT text-line detector only (no language charlist needed)
+            self._craft_reader = easyocr.Reader(
+                ["en"], recognizer=False, gpu=torch.cuda.is_available(), verbose=False
+            )
+        return self._craft_reader
+
+    def _get_easyocr_baseline(self):
         if self._easyocr_mni is None:
             import easyocr  # type: ignore
 
-            # EasyOCR ships CRAFT detection (script-agnostic) + Bengali-script 'mni' recognizer
-            self._easyocr_mni = easyocr.Reader(["mni"], gpu=torch.cuda.is_available(), verbose=False)
+            # EasyOCR's PyPI wheel omits mni_char.txt; Bengali+English is its closest available baseline
+            self._easyocr_mni = easyocr.Reader(["bn", "en"], gpu=torch.cuda.is_available(), verbose=False)
         return self._easyocr_mni
 
     def detect_lines(self, image_rgb: np.ndarray, single_line_mode: bool = False) -> List[Tuple[int, int, int, int]]:
@@ -249,7 +264,7 @@ class MayekLensPoC:
         if single_line_mode:
             return [(0, 0, w, h)]
         try:
-            reader = self._get_easyocr()
+            reader = self._get_craft()
             horiz_list, free_list = reader.detect(image_rgb, width_ths=1.2, ycenter_ths=0.55)
             boxes: List[Tuple[int, int, int, int]] = []
             for x0, x1, y0, y1 in horiz_list[0]:
@@ -330,9 +345,9 @@ class MayekLensPoC:
         mf_texts, _, ms_line = self.recognize_crops(image_np, boxes, mode="ultra")
         mf_joined = "\n".join(t for t in mf_texts if t)
 
-        # EasyOCR 'mni' (fails because EasyOCR maps mni -> Bengali script only!)
+        # EasyOCR baseline ('mni' charlist missing in PyPI wheel; Bengali+English closest baseline)
         try:
-            reader = self._get_easyocr()
+            reader = self._get_easyocr_baseline()
             eo_res = reader.readtext(image_np, detail=0)
             eo_joined = "\n".join(eo_res) if eo_res else "(empty / unreadable)"
         except Exception as exc:
@@ -359,7 +374,7 @@ class MayekLensPoC:
         return (
             f"### 1. MayekFormer-2D v2 (Ours — Native `mni_Mtei`, `{ms_line:.1f} ms/line`)\n"
             f"```text\n{mf_joined or '(no text detected)'}\n```\n\n"
-            f"### 2. EasyOCR (`lang='mni'` — Maps to Bengali Script Only)\n"
+            f"### 2. EasyOCR (`['bn', 'en']` — No Native `mni_Mtei`; `'mni'` Missing Charlist)\n"
             f"```text\n{eo_joined}\n```\n\n"
             f"### 3. Tesseract OCR (Default / No Native Wild Scene `mni_Mtei`)\n"
             f"```text\n{tess_joined}\n```"
