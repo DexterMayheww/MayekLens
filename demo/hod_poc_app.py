@@ -1,10 +1,13 @@
 """MayekLens — Week-1 HoD Institutional Approval Live PoC Web App (Colab T4/L4).
 
 Intentional Minimalist, mobile-first & native dark-mode Gradio interface showcasing:
-  Tab 1 (Lens): CRAFT script-agnostic line detection -> MayekFormer-2D v2 ->
-         IndicTrans2 / Aksharamukha / NLLB fallback -> In-Place AR Translation Overlay.
-  Tab 2 (vs. Baselines): Side-by-side MayekFormer-2D v2 vs. EasyOCR & Tesseract.
-  Tab 3 (56-Char Sheet): ArUco rectification + coral/B&W guide removal.
+  Tab 1 (Photo): Upload or one-tap Direct Phone Camera -> CRAFT line detection ->
+         MayekFormer-2D v2 -> Meiteilon Sentence/Paragraph Grouping (॥ / ? / ! / gaps) ->
+         IndicTrans2 / Aksharamukha / NLLB -> Word-Wrapped Multi-Line AR Overlay.
+  Tab 2 (Live AR): Google Lens-style continuous rear camera viewfinder (never closes!)
+         with real-time Fast-CTC recognition & live floating translation HUD popup.
+  Tab 3 (Compare): Side-by-side MayekFormer-2D v2 vs. EasyOCR & Tesseract.
+  Tab 4 (Sheet): 56-Char ArUco Handwriting Sheet rectifier & glyph extractor.
 
 Usage on Colab Pro (T4 recommended during pitch to minimize CU burn):
     python demo/hod_poc_app.py --checkpoint /content/drive/MyDrive/MayekLens/checkpoints/week1_poc/best.pt --share
@@ -22,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import gradio as gr
@@ -34,10 +37,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT))
 
-from demo.overlay_renderer import OverlayBox, render_ar_overlay
+from demo.overlay_renderer import OverlayBlock, render_paragraph_overlay
 from mayek_ocr.data.dataset import pick_width_bucket, preprocess_line_image
 from mayek_ocr.data.sheet_to_font import extract_sheet_glyphs
 from mayek_ocr.models.mayekformer import MayekFormer2D, MayekFormerConfig
+from mayek_ocr.postprocess import SentenceGroup, group_lines_to_paragraphs_and_sentences
 from mayek_ocr.unicode_grammar import MeeteiMayekVocab
 
 HEAD_HTML = """
@@ -45,6 +49,39 @@ HEAD_HTML = """
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Meetei+Mayek:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+"""
+
+# Triggers phone native rear camera app directly and feeds the snapped photo into Gradio's image dropzone
+NATIVE_CAMERA_JS = """
+() => {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.accept = 'image/*';
+  picker.setAttribute('capture', 'environment');
+  picker.onchange = () => {
+    const file = picker.files && picker.files[0];
+    if (!file) return;
+    const inject = () => {
+      const root = document.getElementById('ml-photo-input');
+      if (!root) return false;
+      const target = root.querySelector('input[type="file"]');
+      if (!target) return false;
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      target.files = dt.files;
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    };
+    if (!inject()) {
+      const root = document.getElementById('ml-photo-input');
+      const clearBtn = root && (root.querySelector('button[aria-label="Clear"]') || root.querySelector('button[aria-label="Remove Image"]') || root.querySelector('.icon-button-wrapper button:last-child'));
+      if (clearBtn) clearBtn.click();
+      setTimeout(inject, 140);
+    }
+  };
+  picker.click();
+}
 """
 
 CUSTOM_CSS = """
@@ -66,7 +103,6 @@ CUSTOM_CSS = """
   --ml-cta-fg: #ffffff;
   --ml-shadow: 0 1px 2px rgba(15, 20, 25, 0.04), 0 8px 24px rgba(15, 20, 25, 0.04);
 
-  /* Override Gradio native semantic tokens (eliminates default orange + light clashes) */
   --body-background-fill: var(--ml-bg) !important;
   --body-text-color: var(--ml-ink) !important;
   --body-text-color-subdued: var(--ml-muted) !important;
@@ -90,6 +126,10 @@ CUSTOM_CSS = """
   --button-primary-background-fill-hover: var(--ml-accent) !important;
   --button-primary-text-color: var(--ml-cta-fg) !important;
   --button-primary-border-color: transparent !important;
+  --button-secondary-background-fill: var(--ml-surface) !important;
+  --button-secondary-background-fill-hover: var(--ml-surface-2) !important;
+  --button-secondary-text-color: var(--ml-ink) !important;
+  --button-secondary-border-color: var(--ml-border-strong) !important;
   --font: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace !important;
 }
@@ -149,10 +189,9 @@ html, body {
   padding: 12px 16px 40px 16px !important;
 }
 
-/* Remove footer noise for clean institutional showcase */
 footer {
-  opacity: 0.55;
-  font-size: 0.75rem !important;
+  opacity: 0.50;
+  font-size: 0.74rem !important;
 }
 
 /* Editorial Masthead */
@@ -161,9 +200,9 @@ footer {
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-end;
-  gap: 12px 20px;
-  padding: 10px 0 18px 0;
-  margin-bottom: 18px;
+  gap: 10px 18px;
+  padding: 8px 0 16px 0;
+  margin-bottom: 14px;
   border-bottom: 1px solid var(--ml-border);
 }
 
@@ -171,7 +210,7 @@ footer {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 220px;
+  min-width: 210px;
 }
 
 .ml-title-row {
@@ -190,7 +229,7 @@ footer {
 }
 
 .ml-title {
-  font-size: 1.5rem;
+  font-size: 1.48rem;
   font-weight: 700;
   letter-spacing: -0.035em;
   line-height: 1.1;
@@ -199,16 +238,16 @@ footer {
 }
 
 .ml-sub {
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   color: var(--ml-muted);
-  line-height: 1.4;
+  line-height: 1.38;
 }
 
 .ml-meta-badges {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .ml-badge {
@@ -216,11 +255,11 @@ footer {
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   font-weight: 500;
   white-space: nowrap;
-  padding: 5px 10px;
-  border-radius: 8px;
+  padding: 4px 9px;
+  border-radius: 7px;
   border: 1px solid var(--ml-border);
   background: var(--ml-surface);
   color: var(--ml-ink-2);
@@ -232,12 +271,12 @@ footer {
   border-color: var(--ml-accent-border);
 }
 
-/* Tabs — compact, mobile-safe, jade indicator (no Gradio orange) */
+/* Compact 4-Tab Bar — fits cleanly on 360px phones without "..." overflow */
 .tab-nav,
 [role="tablist"] {
   border-bottom: 1px solid var(--ml-border) !important;
-  gap: 6px !important;
-  margin-bottom: 18px !important;
+  gap: 2px !important;
+  margin-bottom: 16px !important;
   flex-wrap: nowrap !important;
   overflow-x: auto !important;
 }
@@ -245,11 +284,11 @@ footer {
 .tab-nav button,
 [role="tab"] {
   font-family: var(--font) !important;
-  font-size: 0.88rem !important;
+  font-size: 0.85rem !important;
   font-weight: 600 !important;
   letter-spacing: -0.01em !important;
   color: var(--ml-muted) !important;
-  padding: 10px 14px !important;
+  padding: 9px 12px !important;
   border: none !important;
   border-bottom: 2px solid transparent !important;
   border-radius: 0 !important;
@@ -269,10 +308,9 @@ footer {
   border-bottom: 2px solid var(--ml-accent) !important;
 }
 
-/* Eyebrow section headers */
 .ml-eyebrow {
   font-family: var(--font-mono);
-  font-size: 0.70rem;
+  font-size: 0.69rem;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -280,7 +318,6 @@ footer {
   margin: 2px 0 6px 2px;
 }
 
-/* Surface framing for Gradio blocks */
 .ml-panel,
 .ml-image-frame {
   border-radius: 14px !important;
@@ -291,13 +328,14 @@ footer {
 }
 
 .ml-image-frame .image-container,
-.ml-image-frame img {
+.ml-image-frame img,
+.ml-image-frame video {
   border-radius: 12px !important;
 }
 
-/* Override Gradio orange accents inside inputs, radios, checkboxes, upload icons */
-.gradio-container svg {
-  color: inherit;
+.ml-live-cam video {
+  max-height: 440px !important;
+  object-fit: cover !important;
 }
 
 input[type="radio"]:checked,
@@ -307,7 +345,6 @@ input[type="checkbox"]:checked {
   border-color: var(--ml-accent) !important;
 }
 
-/* Primary CTA Button */
 button.primary,
 button.lg.primary {
   background: var(--ml-cta-bg) !important;
@@ -330,11 +367,26 @@ button.lg.primary:hover {
   box-shadow: 0 6px 18px var(--ml-accent-soft) !important;
 }
 
+button.secondary {
+  border-radius: 10px !important;
+  font-weight: 600 !important;
+  font-size: 0.88rem !important;
+  min-height: 42px !important;
+  border: 1px solid var(--ml-accent-border) !important;
+  background: var(--ml-accent-soft) !important;
+  color: var(--ml-accent) !important;
+}
+
+button.secondary:hover {
+  background: var(--ml-accent) !important;
+  color: #041311 !important;
+}
+
 /* Telemetry Strip */
 .ml-telemetry {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
   margin: 12px 0 14px 0;
 }
 
@@ -342,11 +394,11 @@ button.lg.primary:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-radius: 8px;
   background: var(--ml-surface);
   border: 1px solid var(--ml-border);
-  font-size: 0.78rem;
+  font-size: 0.77rem;
   color: var(--ml-muted);
 }
 
@@ -360,7 +412,7 @@ button.lg.primary:hover {
   color: var(--ml-accent);
 }
 
-/* Editorial Passage Summary & Line Cards */
+/* Sentence & Passage Editorial Cards */
 .ml-results-stack {
   display: flex;
   flex-direction: column;
@@ -385,8 +437,8 @@ button.lg.primary:hover {
 }
 
 .ml-passage-text {
-  font-size: 0.96rem;
-  line-height: 1.55;
+  font-size: 0.98rem;
+  line-height: 1.58;
   color: var(--ml-ink);
   font-weight: 500;
 }
@@ -411,7 +463,7 @@ button.lg.primary:hover {
 
 .ml-line-idx {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   font-weight: 600;
   color: var(--ml-muted);
   letter-spacing: 0.04em;
@@ -419,7 +471,7 @@ button.lg.primary:hover {
 
 .ml-conf-pill {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   font-weight: 600;
   white-space: nowrap;
   padding: 2px 8px;
@@ -435,30 +487,106 @@ button.lg.primary:hover {
   line-height: 1.65;
   color: var(--ml-ink);
   word-break: break-word;
-  padding: 8px 10px;
+  padding: 9px 11px;
   border-radius: 8px;
   background: var(--ml-surface-2);
 }
 
 .ml-trans-text {
-  font-size: 0.94rem;
-  line-height: 1.5;
+  font-size: 0.95rem;
+  line-height: 1.52;
   color: var(--ml-ink-2);
   padding: 0 2px;
 }
 
 .ml-empty-state {
-  padding: 28px 18px;
+  padding: 24px 16px;
   text-align: center;
   border-radius: 12px;
   border: 1px dashed var(--ml-border-strong);
   background: var(--ml-surface);
   color: var(--ml-muted);
-  font-size: 0.88rem;
+  font-size: 0.87rem;
   line-height: 1.5;
 }
 
-/* Baseline Comparison Cards (Tab 2) */
+/* Google Lens Live HUD Popup */
+@keyframes mlPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.88); }
+}
+
+.ml-live-hud {
+  padding: 15px 16px;
+  border-radius: 14px;
+  background: var(--ml-surface);
+  border: 1px solid var(--ml-border);
+  box-shadow: var(--ml-shadow);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.ml-live-hud--locked {
+  border-color: var(--ml-accent-border);
+  background: linear-gradient(180deg, var(--ml-accent-soft) 0%, var(--ml-surface) 48%);
+}
+
+.ml-live-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ml-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ml-muted);
+}
+
+.ml-live-hud--locked .ml-live-status {
+  color: var(--ml-accent);
+}
+
+.ml-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ml-muted);
+}
+
+.ml-live-hud--locked .ml-live-dot {
+  background: var(--ml-accent);
+  animation: mlPulse 1.6s ease-in-out infinite;
+}
+
+.ml-live-translation {
+  font-size: 1.08rem;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ml-ink);
+  margin-bottom: 10px;
+}
+
+.ml-live-mtei {
+  font-family: 'Noto Sans Meetei Mayek', var(--font);
+  font-size: 1.04rem;
+  line-height: 1.6;
+  color: var(--ml-ink-2);
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--ml-surface-2);
+  word-break: break-word;
+}
+
+/* Baseline Comparison Cards (Tab 3) */
 .ml-cmp-stack {
   display: flex;
   flex-direction: column;
@@ -531,19 +659,19 @@ button.lg.primary:hover {
 
 @media (max-width: 640px) {
   .gradio-container {
-    padding: 8px 12px 32px 12px !important;
+    padding: 8px 10px 32px 10px !important;
   }
   .ml-title {
-    font-size: 1.32rem;
+    font-size: 1.3rem;
   }
   .ml-header {
-    padding: 6px 0 14px 0;
-    margin-bottom: 14px;
+    padding: 6px 0 12px 0;
+    margin-bottom: 12px;
   }
   .tab-nav button,
   [role="tab"] {
-    font-size: 0.84rem !important;
-    padding: 9px 11px !important;
+    font-size: 0.80rem !important;
+    padding: 8px 9px !important;
   }
 }
 """
@@ -562,6 +690,25 @@ def _build_theme():
         return None
 
 
+def _rear_webcam_options():
+    if hasattr(gr, "WebcamOptions"):
+        return gr.WebcamOptions(
+            mirror=False,
+            constraints={
+                "video": {
+                    "facingMode": {"ideal": "environment"},
+                    "width": {"ideal": 1280},
+                    "height": {"ideal": 720},
+                }
+            },
+        )
+    return None
+
+
+def _count_meetei_chars(text: str) -> int:
+    return sum(1 for ch in text if "\uABC0" <= ch <= "\uABFF")
+
+
 def _render_empty_html(message: str) -> str:
     return f'<div class="ml-empty-state">{html.escape(message)}</div>'
 
@@ -574,17 +721,13 @@ def _render_telemetry_html(items: List[Tuple[str, str, bool]]) -> str:
     return f'<div class="ml-telemetry">{"".join(pills)}</div>'
 
 
-def _render_line_cards_html(
-    src_texts: List[str],
-    translations: List[str],
-    confs: List[float],
-) -> str:
-    if not src_texts:
-        return _render_empty_html("No Meetei Mayek text lines detected. Try toggling Single Cropped Line mode.")
+def _render_sentence_cards_html(sentences: List[SentenceGroup]) -> str:
+    if not sentences:
+        return _render_empty_html("No Meetei Mayek text detected. Try toggling Single Cropped Line mode.")
 
     blocks: List[str] = []
-    joined_trans = " ".join(t.strip() for t in translations if t and t.strip())
-    if len(src_texts) > 1 and joined_trans:
+    joined_trans = " ".join(s.translated_text.strip() for s in sentences if s.translated_text.strip())
+    if len(sentences) > 1 and joined_trans:
         blocks.append(
             '<div class="ml-passage-card">'
             '<div class="ml-passage-label">Full Translated Passage</div>'
@@ -592,20 +735,62 @@ def _render_line_cards_html(
             "</div>"
         )
 
-    for idx, (src, tgt, conf) in enumerate(zip(src_texts, translations, confs), start=1):
-        src_clean = html.escape(src) if src else "—"
-        tgt_clean = html.escape(tgt) if tgt else "—"
+    for idx, sent in enumerate(sentences, start=1):
+        src_clean = html.escape(sent.text) if sent.text else "—"
+        tgt_clean = html.escape(sent.translated_text) if sent.translated_text else "—"
+        n_lines = len(sent.line_boxes)
+        span_tag = f"SENTENCE {idx:02d} · {n_lines} {'LINE' if n_lines == 1 else 'LINES'}"
         blocks.append(
             '<div class="ml-line-card">'
             '  <div class="ml-line-top">'
-            f'    <span class="ml-line-idx">LINE {idx:02d}</span>'
-            f'    <span class="ml-conf-pill">{conf * 100:.0f}%</span>'
+            f'    <span class="ml-line-idx">{span_tag}</span>'
+            f'    <span class="ml-conf-pill">{sent.confidence * 100:.0f}%</span>'
             "  </div>"
             f'  <div class="ml-mtei-text">{src_clean}</div>'
             f'  <div class="ml-trans-text">{tgt_clean}</div>'
             "</div>"
         )
     return f'<div class="ml-results-stack">{"".join(blocks)}</div>'
+
+
+def _render_live_hud_html(
+    status_label: str,
+    locked: bool,
+    sentences: Optional[List[SentenceGroup]] = None,
+    latency_ms: float = 0.0,
+    backend: str = "",
+) -> str:
+    cls = "ml-live-hud ml-live-hud--locked" if locked else "ml-live-hud"
+    meta_pill = ""
+    if locked and latency_ms > 0:
+        n_s = len(sentences or [])
+        meta_pill = f'<span class="ml-conf-pill">{n_s} {"sent" if n_s == 1 else "sents"} · {latency_ms:.0f} ms</span>'
+    elif backend:
+        meta_pill = f'<span class="ml-badge">{html.escape(backend)}</span>'
+
+    if not locked or not sentences:
+        return (
+            f'<div class="{cls}">'
+            '  <div class="ml-live-bar">'
+            f'    <span class="ml-live-status"><span class="ml-live-dot"></span>{html.escape(status_label)}</span>'
+            f"    {meta_pill}"
+            "  </div>"
+            '  <div class="ml-trans-text">Point your rear camera at a Meetei Mayek textbook, signboard, or screen. Text pops up here automatically without closing the camera.</div>'
+            "</div>"
+        )
+
+    full_trans = " ".join(s.translated_text.strip() for s in sentences if s.translated_text.strip())
+    full_mtei = " ".join(s.text.strip() for s in sentences if s.text.strip())
+    return (
+        f'<div class="{cls}">'
+        '  <div class="ml-live-bar">'
+        f'    <span class="ml-live-status"><span class="ml-live-dot"></span>{html.escape(status_label)}</span>'
+        f"    {meta_pill}"
+        "  </div>"
+        f'  <div class="ml-live-translation">{html.escape(full_trans or "—")}</div>'
+        f'  <div class="ml-live-mtei">{html.escape(full_mtei or "—")}</div>'
+        "</div>"
+    )
 
 
 def _render_comparison_html(
@@ -679,7 +864,6 @@ class MayekTranslator:
     def _init_backends(self) -> None:
         hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
         dtype = torch.float16 if self.device.type == "cuda" else torch.float32
-        # 1. Preferred: AI4Bharat IndicTrans2 (requires HF_TOKEN if gated)
         if hf_token:
             try:
                 from IndicTransToolkit import IndicProcessor  # type: ignore
@@ -698,7 +882,6 @@ class MayekTranslator:
             except Exception as exc:
                 print(f"[Translator] IndicTrans2 unavailable ({exc}); falling back to ungated NLLB-200.")
 
-        # 2. Ungated Fallback: Aksharamukha (mni_Mtei -> mni_Beng) + NLLB-200-distilled-600M
         self._load_nllb()
 
     @staticmethod
@@ -733,13 +916,13 @@ class MayekTranslator:
             enc = self._it2_tok(batch, truncation=True, padding="longest", return_tensors="pt").to(self.device)
             if self._it2_use_cache:
                 try:
-                    gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4, use_cache=True)
+                    gen = self._it2_model.generate(**enc, max_new_tokens=160, num_beams=4, use_cache=True)
                 except Exception as exc:
                     print(f"[Translator] IndicTrans2 generate(use_cache=True) failed ({exc}); switching to use_cache=False.")
                     self._it2_use_cache = False
-                    gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4, use_cache=False)
+                    gen = self._it2_model.generate(**enc, max_new_tokens=160, num_beams=4, use_cache=False)
             else:
-                gen = self._it2_model.generate(**enc, max_new_tokens=96, num_beams=4, use_cache=False)
+                gen = self._it2_model.generate(**enc, max_new_tokens=160, num_beams=4, use_cache=False)
             decoded = self._it2_tok.batch_decode(gen, skip_special_tokens=True)
             return _scatter(self._it2_proc.postprocess_batch(decoded, lang="eng_Latn"))
 
@@ -751,7 +934,7 @@ class MayekTranslator:
             tgt_code = "hin_Deva" if target_lang == "hin_Deva" else "eng_Latn"
             enc = self._nllb_tok(beng_texts, return_tensors="pt", padding=True, truncation=True).to(self.device)
             bos_id = self._nllb_tok.convert_tokens_to_ids(tgt_code)
-            gen = self._nllb_model.generate(**enc, forced_bos_token_id=bos_id, max_new_tokens=96, num_beams=3)
+            gen = self._nllb_model.generate(**enc, forced_bos_token_id=bos_id, max_new_tokens=160, num_beams=3)
             return _scatter(self._nllb_tok.batch_decode(gen, skip_special_tokens=True))
 
         return _scatter([f"[mni_Beng] {self.to_bengali_script(t)}" for t in active_texts])
@@ -796,7 +979,12 @@ class MayekLensPoC:
             self._easyocr_mni = easyocr.Reader(["bn", "en"], gpu=torch.cuda.is_available(), verbose=False)
         return self._easyocr_mni
 
-    def detect_lines(self, image_rgb: np.ndarray, single_line_mode: bool = False) -> List[Tuple[int, int, int, int]]:
+    def detect_lines(
+        self,
+        image_rgb: np.ndarray,
+        single_line_mode: bool = False,
+        fallback_full_image: bool = True,
+    ) -> List[Tuple[int, int, int, int]]:
         h, w = image_rgb.shape[:2]
         if single_line_mode:
             return [(0, 0, w, h)]
@@ -825,10 +1013,15 @@ class MayekLensPoC:
                 return boxes
         except Exception as exc:
             print(f"[detect_lines] CRAFT fallback triggered: {exc}")
-        return [(0, 0, w, h)]
+        return [(0, 0, w, h)] if fallback_full_image else []
 
     @torch.no_grad()
-    def recognize_crops(self, image_rgb: np.ndarray, boxes: List[Tuple[int, int, int, int]], mode: str = "ultra") -> Tuple[List[str], List[float], float]:
+    def recognize_crops(
+        self,
+        image_rgb: np.ndarray,
+        boxes: List[Tuple[int, int, int, int]],
+        mode: str = "ultra",
+    ) -> Tuple[List[str], List[float], float]:
         t0 = time.perf_counter()
         texts: List[str] = []
         confs: List[float] = []
@@ -859,32 +1052,145 @@ class MayekLensPoC:
         if image_np is None:
             return None, _render_empty_html("Upload or snap a Meetei Mayek textbook, newspaper, or signboard photo."), ""
         boxes = self.detect_lines(image_np, single_line_mode=single_line)
-        src_texts, confs, ms_line = self.recognize_crops(image_np, boxes, mode=decode_mode)
-        translations = self.translator.translate(src_texts, target_lang=target_lang)
+        raw_texts, raw_confs, ms_line = self.recognize_crops(image_np, boxes, mode=decode_mode)
+        paragraphs, sentences = group_lines_to_paragraphs_and_sentences(boxes, raw_texts, raw_confs)
 
-        overlay_items = [
-            OverlayBox(box=b, source_text=s, translated_text=t, confidence=c)
-            for b, s, t, c in zip(boxes, src_texts, translations, confs)
+        sent_texts = [s.text for s in sentences]
+        sent_translations = self.translator.translate(sent_texts, target_lang=target_lang)
+        for s, tr in zip(sentences, sent_translations):
+            s.translated_text = tr
+
+        overlay_blocks = [
+            OverlayBlock(
+                union_box=p.union_box,
+                line_boxes=p.line_boxes,
+                source_text=p.source_text,
+                translated_text=p.translated_text,
+                confidence=sum(s.confidence for s in p.sentences) / max(len(p.sentences), 1),
+            )
+            for p in paragraphs
+            if p.translated_text.strip()
         ]
-        overlay_img = render_ar_overlay(image_np, overlay_items, target_lang=target_lang)
+        overlay_img = render_paragraph_overlay(image_np, overlay_blocks, target_lang=target_lang)
 
-        cards_html = _render_line_cards_html(src_texts, translations, confs)
+        cards_html = _render_sentence_cards_html(sentences)
         stats_html = _render_telemetry_html(
             [
                 ("Lines", str(len(boxes)), False),
+                ("Sentences", str(len(sentences)), True),
                 ("OCR", f"{ms_line:.1f} ms/line", True),
-                ("Mode", "OrthoRefine-2D" if decode_mode == "ultra" else "Fast CTC", False),
                 ("MT", self.translator.backend, False),
             ]
         )
         return overlay_img, cards_html, stats_html
 
+    def run_live_frame(
+        self,
+        frame_rgb: Optional[np.ndarray],
+        target_lang: str,
+        show_ar_preview: bool,
+        state: Optional[Dict[str, Any]],
+    ):
+        st: Dict[str, Any] = dict(state or {})
+        if frame_rgb is None:
+            hud = _render_live_hud_html("Camera Ready", locked=False, backend=self.translator.backend)
+            return hud, st.get("last_ar"), st
+
+        # Downscale large webcam frames for low-latency live recognition
+        h, w = frame_rgb.shape[:2]
+        max_dim = max(h, w)
+        if max_dim > 960:
+            scale = 960.0 / max_dim
+            work = cv2.resize(frame_rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        else:
+            work = frame_rgb
+
+        sig = cv2.resize(cv2.cvtColor(work, cv2.COLOR_RGB2GRAY), (32, 32), interpolation=cv2.INTER_AREA).astype(
+            np.float32
+        )
+        prev_sig = st.get("sig")
+        prev_lang = st.get("lang")
+        if prev_sig is not None and prev_lang == target_lang and st.get("last_hud"):
+            diff = float(np.mean(np.abs(sig - prev_sig)))
+            # Scene unchanged — keep locked popup steady with zero GPU cost
+            if diff < 3.5:
+                return st["last_hud"], (st.get("last_ar") if show_ar_preview else None), st
+
+        t0 = time.perf_counter()
+        boxes = self.detect_lines(work, single_line_mode=False, fallback_full_image=False)
+        if not boxes:
+            st["sig"] = sig
+            st["lang"] = target_lang
+            hud = _render_live_hud_html("Scanning for Meetei Mayek…", locked=False, backend=self.translator.backend)
+            st["last_hud"] = hud
+            return hud, (st.get("last_ar") if show_ar_preview else None), st
+
+        # Cap live frame to top 10 lines for snappy responsiveness
+        boxes = boxes[:10]
+        raw_texts, raw_confs, _ = self.recognize_crops(work, boxes, mode="fast_ctc")
+        paragraphs, sentences = group_lines_to_paragraphs_and_sentences(boxes, raw_texts, raw_confs)
+
+        # Require genuine Meetei Mayek glyphs so non-text background objects don't trigger false popups
+        valid_sentences = [s for s in sentences if _count_meetei_chars(s.text) >= 2 and s.confidence >= 0.45]
+        if not valid_sentences:
+            st["sig"] = sig
+            st["lang"] = target_lang
+            hud = _render_live_hud_html("Scanning for Meetei Mayek…", locked=False, backend=self.translator.backend)
+            st["last_hud"] = hud
+            return hud, (st.get("last_ar") if show_ar_preview else None), st
+
+        # Avoid re-running MT if exact same Meetei Mayek text is still in view
+        text_key = (target_lang, "||".join(s.text for s in valid_sentences))
+        if st.get("text_key") == text_key and st.get("cached_translations"):
+            sent_translations = st["cached_translations"]
+        else:
+            sent_translations = self.translator.translate([s.text for s in valid_sentences], target_lang=target_lang)
+            st["text_key"] = text_key
+            st["cached_translations"] = sent_translations
+
+        for s, tr in zip(valid_sentences, sent_translations):
+            s.translated_text = tr
+
+        ar_out = None
+        if show_ar_preview:
+            valid_ids = {id(s) for s in valid_sentences}
+            overlay_blocks = []
+            for p in paragraphs:
+                p_sents = [s for s in p.sentences if id(s) in valid_ids and s.translated_text.strip()]
+                if not p_sents:
+                    continue
+                overlay_blocks.append(
+                    OverlayBlock(
+                        union_box=p.union_box,
+                        line_boxes=p.line_boxes,
+                        source_text=" ".join(s.text for s in p_sents),
+                        translated_text=" ".join(s.translated_text for s in p_sents),
+                        confidence=sum(s.confidence for s in p_sents) / len(p_sents),
+                    )
+                )
+            ar_out = render_paragraph_overlay(work, overlay_blocks, target_lang=target_lang)
+            st["last_ar"] = ar_out
+
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        hud = _render_live_hud_html(
+            "Live Text Locked",
+            locked=True,
+            sentences=valid_sentences,
+            latency_ms=total_ms,
+            backend=self.translator.backend,
+        )
+        st["sig"] = sig
+        st["lang"] = target_lang
+        st["last_hud"] = hud
+        return hud, (ar_out if show_ar_preview else None), st
+
     def run_baseline_comparison(self, image_np: Optional[np.ndarray], single_line: bool):
         if image_np is None:
             return _render_empty_html("Upload any Meetei Mayek photo to compare MayekFormer-2D v2 against EasyOCR and Tesseract.")
         boxes = self.detect_lines(image_np, single_line_mode=single_line)
-        mf_texts, _, ms_line = self.recognize_crops(image_np, boxes, mode="ultra")
-        mf_joined = "\n".join(t for t in mf_texts if t)
+        mf_texts, mf_confs, ms_line = self.recognize_crops(image_np, boxes, mode="ultra")
+        _, sentences = group_lines_to_paragraphs_and_sentences(boxes, mf_texts, mf_confs)
+        mf_joined = "\n".join(s.text for s in sentences if s.text) or "\n".join(t for t in mf_texts if t)
 
         try:
             reader = self._get_easyocr_baseline()
@@ -935,6 +1241,7 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
     gpu_raw = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
     gpu_short = gpu_raw.replace("NVIDIA ", "").replace("Tesla ", "")
     params_m = app.model.count_parameters()["total"] / 1e6
+    rear_cam = _rear_webcam_options()
 
     blocks_sig = inspect.signature(gr.Blocks.__init__).parameters
     blocks_kwargs = {"title": "MayekLens — NIELIT Imphal R&D PoC"}
@@ -947,6 +1254,10 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
         if theme is not None:
             blocks_kwargs["theme"] = theme
 
+    img_cam_kwargs: Dict[str, Any] = {}
+    if rear_cam is not None and "webcam_options" in inspect.signature(gr.Image.__init__).parameters:
+        img_cam_kwargs["webcam_options"] = rear_cam
+
     with gr.Blocks(**blocks_kwargs) as demo:
         gr.HTML(
             f"""
@@ -956,7 +1267,7 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                   <span class="ml-dot"></span>
                   <h1 class="ml-title">MayekLens</h1>
                 </div>
-                <div class="ml-sub">Script-Native Meetei Mayek 2D OCR &amp; In-Place Visual Translator · NIELIT Imphal</div>
+                <div class="ml-sub">Script-Native Meetei Mayek 2D OCR &amp; Live Visual Translator · NIELIT Imphal</div>
               </div>
               <div class="ml-meta-badges">
                 <span class="ml-badge ml-badge--accent">MayekFormer-2D · {params_m:.1f}M</span>
@@ -967,15 +1278,21 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
         )
 
         with gr.Tabs():
-            with gr.Tab("Lens"):
+            with gr.Tab("Photo"):
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=5, min_width=280):
                         gr.HTML('<div class="ml-eyebrow">Source Image</div>')
                         in_img = gr.Image(
                             show_label=False,
                             type="numpy",
+                            sources=["upload", "webcam", "clipboard"],
+                            elem_id="ml-photo-input",
                             elem_classes=["ml-image-frame"],
+                            **img_cam_kwargs,
                         )
+                        snap_btn = gr.Button("Open Phone Camera (Direct Snap)", variant="secondary")
+                        snap_btn.click(fn=None, inputs=[], outputs=[], js=NATIVE_CAMERA_JS)
+
                         with gr.Group(elem_classes=["ml-panel"]):
                             with gr.Row():
                                 tgt_lang = gr.Dropdown(
@@ -993,7 +1310,7 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                                     label="Decoder",
                                 )
                             single_line = gr.Checkbox(
-                                label="Single cropped line (bypass CRAFT line detector)",
+                                label="Single cropped line (bypass CRAFT & sentence grouping)",
                                 value=False,
                             )
                         run_btn = gr.Button("Translate In-Place", variant="primary", size="lg")
@@ -1006,7 +1323,7 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                         )
                         out_stats = gr.HTML()
                         out_cards = gr.HTML(
-                            _render_empty_html("Upload a Meetei Mayek photo and tap Translate In-Place.")
+                            _render_empty_html("Snap a photo or upload an image, then tap Translate In-Place.")
                         )
 
                 run_btn.click(
@@ -1015,14 +1332,71 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                     outputs=[out_overlay, out_cards, out_stats],
                 )
 
-            with gr.Tab("vs. Baselines"):
+            with gr.Tab("Live AR"):
+                live_state = gr.State({})
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=6, min_width=280):
+                        gr.HTML('<div class="ml-eyebrow">Continuous Camera Viewfinder (Stays Open)</div>')
+                        live_cam = gr.Image(
+                            sources=["webcam"],
+                            streaming=True,
+                            type="numpy",
+                            show_label=False,
+                            elem_classes=["ml-image-frame", "ml-live-cam"],
+                            **img_cam_kwargs,
+                        )
+                        with gr.Group(elem_classes=["ml-panel"]):
+                            with gr.Row():
+                                live_lang = gr.Dropdown(
+                                    choices=[
+                                        ("English", "eng_Latn"),
+                                        ("Bengali Script (Manipuri)", "mni_Beng"),
+                                        ("Hindi", "hin_Deva"),
+                                    ],
+                                    value="eng_Latn",
+                                    label="Live Language",
+                                )
+                                live_show_ar = gr.Checkbox(
+                                    label="Render live AR snapshot",
+                                    value=False,
+                                )
+
+                    with gr.Column(scale=6, min_width=280):
+                        gr.HTML('<div class="ml-eyebrow">Live Recognition Popup</div>')
+                        live_hud = gr.HTML(
+                            _render_live_hud_html("Camera Ready", locked=False, backend=app.translator.backend)
+                        )
+                        live_ar_img = gr.Image(
+                            show_label=False,
+                            visible=False,
+                            elem_classes=["ml-image-frame"],
+                        )
+
+                live_show_ar.change(
+                    fn=lambda checked: gr.update(visible=bool(checked)),
+                    inputs=[live_show_ar],
+                    outputs=[live_ar_img],
+                )
+
+                live_cam.stream(
+                    fn=app.run_live_frame,
+                    inputs=[live_cam, live_lang, live_show_ar, live_state],
+                    outputs=[live_hud, live_ar_img, live_state],
+                    time_limit=None,
+                    stream_every=1.2,
+                    show_progress="hidden",
+                )
+
+            with gr.Tab("Compare"):
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=5, min_width=280):
                         gr.HTML('<div class="ml-eyebrow">Test Photo</div>')
                         cmp_img = gr.Image(
                             show_label=False,
                             type="numpy",
+                            sources=["upload", "webcam", "clipboard"],
                             elem_classes=["ml-image-frame"],
+                            **img_cam_kwargs,
                         )
                         cmp_single = gr.Checkbox(label="Single cropped line", value=False)
                         cmp_btn = gr.Button("Run Side-by-Side Comparison", variant="primary", size="lg")
@@ -1033,14 +1407,16 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                         )
                 cmp_btn.click(fn=app.run_baseline_comparison, inputs=[cmp_img, cmp_single], outputs=[cmp_out])
 
-            with gr.Tab("56-Char Sheet"):
+            with gr.Tab("Sheet"):
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=4, min_width=260):
                         gr.HTML('<div class="ml-eyebrow">Filled A4 Sheet Photo</div>')
                         sheet_in = gr.Image(
                             show_label=False,
                             type="numpy",
+                            sources=["upload", "webcam", "clipboard"],
                             elem_classes=["ml-image-frame"],
+                            **img_cam_kwargs,
                         )
                         sheet_btn = gr.Button("Rectify & Extract 56 Glyphs", variant="primary", size="lg")
                         sheet_status = gr.HTML()
