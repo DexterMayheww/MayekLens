@@ -4,8 +4,9 @@ Handles both landscape and portrait photos / live camera streams (including miss
 rotation tags, sideways books/signboards, and rotated mobile WebRTC feeds) using a
 two-stage fast strategy:
   1. Geometric aspect-ratio check on CRAFT text boxes (horizontal vs. vertical lines).
-  2. Lightweight Fast-CTC Meetei Mayek recognition confidence & Unicode character scoring
-     on up to the top-3 largest crops, with early exit when upright text is already locked.
+  2. Lightweight Fast-CTC Meetei Mayek recognition confidence + script-letter ratio scoring
+     on up to the top-3 largest crops, using zero-CRAFT 180° box mirroring to disambiguate
+     upright vs. upside-down (0° vs. 180°, and 90° vs. 270°) in ~20 ms.
 """
 
 from __future__ import annotations
@@ -33,8 +34,13 @@ class OrientationResult:
 
 
 def count_meetei_chars(text: str) -> int:
-    """Count Unicode Meetei Mayek characters (U+ABC0..U+ABFF)."""
+    """Count all Unicode Meetei Mayek characters (U+ABC0..U+ABFF)."""
     return sum(1 for ch in text if "\uABC0" <= ch <= "\uABFF")
+
+
+def count_meetei_letters(text: str) -> int:
+    """Count Meetei Mayek letters, vowel signs, and punctuation (U+ABC0..U+ABEF, excluding digits U+ABF0..U+ABF9)."""
+    return sum(1 for ch in text if "\uABC0" <= ch <= "\uABEF")
 
 
 def normalize_angle(angle_deg: int) -> int:
@@ -66,6 +72,20 @@ def rotate_image_cw(image_rgb: np.ndarray, angle_deg: int) -> np.ndarray:
     return cv2.rotate(image_rgb, cv2.ROTATE_90_COUNTERCLOCKWISE)
 
 
+def rotate_boxes_180(boxes: Sequence[Box], img_w: int, img_h: int) -> List[Box]:
+    """Mirror bounding boxes for a 180° rotated image without re-running CRAFT."""
+    mirrored: List[Box] = []
+    for x0, y0, x1, y1 in boxes:
+        nx0 = max(0, img_w - x1)
+        ny0 = max(0, img_h - y1)
+        nx1 = min(img_w, img_w - x0)
+        ny1 = min(img_h, img_h - y0)
+        if nx1 > nx0 and ny1 > ny0:
+            mirrored.append((nx0, ny0, nx1, ny1))
+    mirrored.sort(key=lambda b: (b[1] // 24, b[0]))
+    return mirrored
+
+
 def median_box_aspect(boxes: Sequence[Box]) -> float:
     """Return median width/height aspect ratio of detected boxes (horizontal > 1.0, vertical < 1.0)."""
     if not boxes:
@@ -90,15 +110,17 @@ def score_ocr_orientation(
     texts: Sequence[str],
     confs: Sequence[float],
     boxes: Sequence[Box],
-) -> Tuple[float, float, int]:
+) -> Tuple[float, float, int, float]:
     """Score how likely an image orientation contains upright Meetei Mayek text.
 
-    Returns `(score, weighted_mean_confidence, meetei_char_count)`.
+    Returns `(score, weighted_mean_confidence, meetei_char_count, meetei_letter_ratio)`.
     """
     if not texts or not confs:
-        return 0.0, 0.0, 0
+        return 0.0, 0.0, 0, 0.0
 
     meetei_chars = 0
+    meetei_letters = 0
+    non_space_chars = 0
     total_weight = 0
     conf_sum = 0.0
     for text, conf in zip(texts, confs):
@@ -106,26 +128,33 @@ def score_ocr_orientation(
         if not cleaned:
             continue
         m_cnt = count_meetei_chars(cleaned)
+        l_cnt = count_meetei_letters(cleaned)
+        ns_cnt = sum(1 for ch in cleaned if not ch.isspace())
         meetei_chars += m_cnt
+        meetei_letters += l_cnt
+        non_space_chars += ns_cnt
         w = max(m_cnt, 1)
         conf_sum += float(conf) * w
         total_weight += w
 
     if total_weight == 0:
-        return 0.0, 0.0, 0
+        return 0.0, 0.0, 0, 0.0
 
     mean_conf = conf_sum / total_weight
+    letter_ratio = meetei_letters / max(non_space_chars, 1)
     aspect = median_box_aspect(boxes)
     # Strongly prefer horizontal line layouts over tall vertical rotated strips
     horiz_factor = 1.0 if aspect >= 0.95 else (0.72 if aspect >= 0.70 else 0.45)
 
-    # Give Meetei Mayek characters primary weight; keep small tie-break for mixed Latin/digits
+    # Upside-down Meetei Mayek frequently hallucinates ASCII/Meetei digits (0-9, U+ABF0..ABF9);
+    # reward genuine Meetei letter/diacritic purity while still tolerating occasional numbers.
+    purity_factor = 0.45 + 0.55 * letter_ratio
+
     if meetei_chars > 0:
-        score = (max(mean_conf, 0.0) ** 1.5) * math.log1p(meetei_chars) * horiz_factor
+        score = (max(mean_conf, 0.0) ** 2.0) * math.log1p(meetei_letters + 0.35 * (meetei_chars - meetei_letters)) * horiz_factor * purity_factor
     else:
-        non_empty_chars = sum(len((t or "").strip()) for t in texts)
-        score = 0.15 * (max(mean_conf, 0.0) ** 1.5) * math.log1p(non_empty_chars) * horiz_factor
-    return float(score), float(mean_conf), int(meetei_chars)
+        score = 0.12 * (max(mean_conf, 0.0) ** 2.0) * math.log1p(non_space_chars) * horiz_factor
+    return float(score), float(mean_conf), int(meetei_chars), float(letter_ratio)
 
 
 def detect_and_orient_image(
@@ -137,17 +166,7 @@ def detect_and_orient_image(
     hint_angle: Optional[int] = None,
     probe_when_empty: bool = True,
 ) -> OrientationResult:
-    """Orient an image upright (0°/90°/180°/270° CW) and return detected boxes at that angle.
-
-    Args:
-        image_rgb: Input HxWx3 RGB numpy array.
-        detect_fn: Line detector returning list of (x0, y0, x1, y1) boxes (empty if none).
-        score_crops_fn: Fast recognizer taking `(img_rgb, probe_boxes)` -> `(texts, confs)`.
-        mode: `"auto"` or explicit clockwise angle (`"0"`, `"90"`, `"180"`, `"270"`).
-        single_line_mode: If True, treats the whole frame as one cropped line.
-        hint_angle: Optional previously-locked angle (e.g., from Live AR state) to check first.
-        probe_when_empty: Whether to still test rotated angles if the primary angle finds 0 boxes.
-    """
+    """Orient an image upright (0°/90°/180°/270° CW) and return detected boxes at that angle."""
     fixed_angle = parse_orientation_mode(mode)
     if fixed_angle is not None:
         rot = rotate_image_cw(image_rgb, fixed_angle)
@@ -167,84 +186,86 @@ def detect_and_orient_image(
 
     primary = normalize_angle(hint_angle) if hint_angle in VALID_ANGLES else 0
 
-    def _eval_angle(angle: int) -> OrientationResult:
-        rot = rotate_image_cw(image_rgb, angle)
-        if single_line_mode:
-            h, w = rot.shape[:2]
-            boxes = [(0, 0, w, h)]
-        else:
-            boxes = detect_fn(rot)
+    def _score_with_boxes(rot_img: np.ndarray, angle: int, boxes: List[Box]) -> Tuple[OrientationResult, float]:
         if not boxes:
-            return OrientationResult(
-                image_rgb=rot,
-                boxes=[],
-                angle_deg=angle,
-                score=0.0,
-                mean_confidence=0.0,
-                meetei_chars=0,
+            return (
+                OrientationResult(
+                    image_rgb=rot_img,
+                    boxes=[],
+                    angle_deg=angle,
+                    score=0.0,
+                    mean_confidence=0.0,
+                    meetei_chars=0,
+                ),
+                0.0,
             )
         probe = select_probe_boxes(boxes, max_crops=3)
-        texts, confs = score_crops_fn(rot, probe)
-        sc, mc, m_cnt = score_ocr_orientation(texts, confs, boxes)
-        return OrientationResult(
-            image_rgb=rot,
-            boxes=boxes,
-            angle_deg=angle,
-            score=sc,
-            mean_confidence=mc,
-            meetei_chars=m_cnt,
+        texts, confs = score_crops_fn(rot_img, probe)
+        sc, mc, m_cnt, l_ratio = score_ocr_orientation(texts, confs, boxes)
+        return (
+            OrientationResult(
+                image_rgb=rot_img,
+                boxes=boxes,
+                angle_deg=angle,
+                score=sc,
+                mean_confidence=mc,
+                meetei_chars=m_cnt,
+            ),
+            l_ratio,
         )
 
-    best = _eval_angle(primary)
+    def _eval_axis_pair(base_angle: int) -> Tuple[OrientationResult, float]:
+        """Run CRAFT once at `base_angle`, and check its 180° mirror for free if needed."""
+        rot0 = rotate_image_cw(image_rgb, base_angle)
+        if single_line_mode:
+            h0, w0 = rot0.shape[:2]
+            boxes0 = [(0, 0, w0, h0)]
+        else:
+            boxes0 = detect_fn(rot0)
+
+        res0, l_ratio0 = _score_with_boxes(rot0, base_angle, boxes0)
+        if not boxes0:
+            return res0, l_ratio0
+
+        # If already horizontal with ultra-clean confidence & Meetei letter purity, skip 180° check
+        aspect0 = median_box_aspect(boxes0)
+        if aspect0 >= 0.95 and res0.meetei_chars >= 4 and res0.mean_confidence >= 0.96 and l_ratio0 >= 0.85:
+            return res0, l_ratio0
+
+        # If boxes are vertical (< 0.90), skip 180° on the wrong axis — caller will probe the 90°/270° axis
+        if not single_line_mode and aspect0 < 0.90:
+            return res0, l_ratio0
+
+        # Zero-CRAFT 180° check: flip image 180° and mirror existing boxes (~20 ms fast_ctc only!)
+        opp_angle = (base_angle + 180) % 360
+        h0, w0 = rot0.shape[:2]
+        rot180 = cv2.rotate(rot0, cv2.ROTATE_180)
+        boxes180 = [(0, 0, w0, h0)] if single_line_mode else rotate_boxes_180(boxes0, w0, h0)
+        res180, l_ratio180 = _score_with_boxes(rot180, opp_angle, boxes180)
+
+        if res180.score > res0.score + 0.04:
+            return res180, l_ratio180
+        return res0, l_ratio0
+
+    best, best_l_ratio = _eval_axis_pair(primary)
     primary_aspect = median_box_aspect(best.boxes)
 
-    # Fast-path early exit: upright text already detected cleanly -> zero extra CRAFT passes
-    if best.boxes and primary_aspect >= 0.95 and best.meetei_chars >= 3 and best.mean_confidence >= 0.84:
+    # Fast-path early exit when primary axis (0° or 180°) already locked clean horizontal Meetei Mayek
+    if best.boxes and primary_aspect >= 0.95 and best.meetei_chars >= 3 and best.mean_confidence >= 0.88 and best_l_ratio >= 0.75:
         return best
 
-    # In Live AR, if a blank wall has 0 CRAFT boxes at primary=0°, avoid burning 3x CRAFT passes
+    # In Live AR, if a blank wall has 0 CRAFT boxes at primary=0°, avoid extra CRAFT passes
     if not best.boxes and not probe_when_empty:
         if primary != 0:
-            # Reset hint to 0° if locked angle lost text
-            zero_res = _eval_angle(0)
+            zero_res, _ = _eval_axis_pair(0)
             return zero_res
         return best
 
-    # Order remaining candidate angles based on detected box geometry
-    if best.boxes and primary_aspect < 0.90:
-        # Vertical boxes strongly indicate a 90° or 270° rotation relative to primary
-        candidates = [
-            (primary + 90) % 360,
-            (primary + 270) % 360,
-            (primary + 180) % 360,
-        ]
-    elif single_line_mode:
-        # For a single cropped line, check aspect ratio of the crop itself
-        h, w = image_rgb.shape[:2]
-        if h > w * 1.15:
-            candidates = [(primary + 90) % 360, (primary + 270) % 360, (primary + 180) % 360]
-        else:
-            candidates = [(primary + 180) % 360, (primary + 90) % 360, (primary + 270) % 360]
-    else:
-        candidates = [
-            (primary + 180) % 360,
-            (primary + 90) % 360,
-            (primary + 270) % 360,
-        ]
-
-    for ang in candidates:
-        cand = _eval_angle(ang)
-        if cand.score > best.score + 0.05:
-            best = cand
-        # Stop probing immediately once a strongly confident upright orientation is found
-        if (
-            cand.boxes
-            and median_box_aspect(cand.boxes) >= 0.95
-            and cand.meetei_chars >= 4
-            and cand.mean_confidence >= 0.88
-            and cand.score >= best.score
-        ):
-            return cand
+    # Probe the orthogonal axis (90° & 270° relative to primary) with only ONE extra CRAFT pass
+    ortho_angle = (primary + 90) % 360
+    ortho_res, _ = _eval_axis_pair(ortho_angle)
+    if ortho_res.score > best.score + 0.05:
+        best = ortho_res
 
     # If no angle produced valid text, return unrotated 0° frame rather than spinning arbitrarily
     if best.score <= 0.0 and best.angle_deg != 0:

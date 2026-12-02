@@ -80,15 +80,36 @@ def test_detect_and_orient_uses_fast_path_with_hint():
     def fake_score(img: np.ndarray, boxes):
         calls["score"] += 1
         if _is_upright(img):
-            return ["ꯃꯅꯤꯄꯨꯔ ꯂꯩꯉꯥꯛ"], [0.96]
-        return ["ꯀ"], [0.30]
+            return ["ꯃꯅꯤꯄꯨꯔ ꯂꯩꯉꯥꯛ"], [0.98]
+        return ["ꯀ83 ꯷꯲"], [0.80]
 
     raw = _make_tagged_image(90)
     res = detect_and_orient_image(raw, fake_detect, fake_score, mode="auto", hint_angle=90)
     assert res.angle_deg == 90
-    # Hint matched on first pass -> zero extra angle probes
+    # Hint matched cleanly on first pass -> zero extra CRAFT or score passes
     assert calls["detect"] == 1
     assert calls["score"] == 1
+
+
+def test_detect_and_orient_180_uses_single_craft_pass_against_digit_soup():
+    calls = {"detect": 0}
+
+    def fake_detect(img: np.ndarray):
+        calls["detect"] += 1
+        return [(10, 20, 220, 50), (10, 65, 210, 95)]
+
+    def fake_score(img: np.ndarray, boxes):
+        if _is_upright(img):
+            return ["ꯑꯩꯈꯣꯏꯒꯤ ꯏꯃꯥ ꯂꯣꯟ", "ꯏꯪꯂꯤꯁ ꯂꯣꯟꯒ ꯂꯣꯏꯅꯅ"], [0.99, 0.98]
+        # Realistic upside-down CTC hallucination (high confidence digit-mixed soup)
+        return ["ꯀ꯷8꯲ 32ꯉ꯴ 22ꯂꯥ8", "ꯀ83 4ꯂꯥ ꯷ꯉꯂꯥꯠ꯷"], [0.92, 0.91]
+
+    raw = _make_tagged_image(180)
+    res = detect_and_orient_image(raw, fake_detect, fake_score, mode="auto")
+    assert res.angle_deg == 180
+    assert _is_upright(res.image_rgb)
+    # Only ONE CRAFT pass was needed because 180° used mirrored boxes
+    assert calls["detect"] == 1
 
 
 def test_manual_override_skips_auto_scoring():
@@ -114,6 +135,6 @@ def test_score_prefers_horizontal_upright_over_vertical():
     v_boxes = [(0, 0, 30, 200)]
     assert median_box_aspect(h_boxes) > 1.0
     assert median_box_aspect(v_boxes) < 1.0
-    s_h, _, _ = score_ocr_orientation(["ꯃꯅꯤꯄꯨꯔ ꯂꯩꯉꯥꯛ"], [0.90], h_boxes)
-    s_v, _, _ = score_ocr_orientation(["ꯃꯅꯤꯄꯨꯔ ꯂꯩꯉꯥꯛ"], [0.90], v_boxes)
+    s_h, _, _, _ = score_ocr_orientation(["ꯃꯅꯤꯄꯨꯔ ꯂꯩꯉꯥꯛ"], [0.90], h_boxes)
+    s_v, _, _, _ = score_ocr_orientation(["ꯃꯅꯤꯄꯨꯔ ꯂꯩꯉꯥꯛ"], [0.90], v_boxes)
     assert s_h > s_v
