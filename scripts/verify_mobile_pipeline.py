@@ -53,6 +53,7 @@ class TextBox:
     y0: int
     x1: int
     y1: int
+    column_id: int = 0
 
     @property
     def width(self) -> int:
@@ -167,25 +168,31 @@ def apply_meetei_headroom(
     boxes: Sequence[TextBox],
     orig_w: int,
     orig_h: int,
+    *,
+    col_bounds: Optional[Tuple[int, int]] = None,
 ) -> List[TextBox]:
-    """Apply generous Meetei Mayek diacritic headroom while preventing vertical bleed into tight neighbors."""
+    """Apply generous Meetei Mayek diacritic headroom (`Nung` ꯪ + `Unap` ꯨ + `Apun` ꯭)
+    while preventing vertical bleed into tightly stacked adjacent lines."""
     if not boxes:
         return []
+
+    min_x_bound = col_bounds[0] if col_bounds is not None else 0
+    max_x_bound = col_bounds[1] if col_bounds is not None else orig_w
 
     padded: List[List[int]] = []
     for b in boxes:
         line_h = max(1, b.height)
-        pad_top = max(7, int(line_h * 0.25))
-        pad_bot = max(6, int(line_h * 0.22))
-        pad_side = max(6, int(line_h * 0.18))
+        pad_top = max(7, int(line_h * 0.24))
+        pad_bot = max(7, int(line_h * 0.28))
+        pad_side = max(6, int(line_h * 0.16))
         padded.append([
-            max(0, b.x0 - pad_side),
+            max(min_x_bound, b.x0 - pad_side),
             max(0, b.y0 - pad_top),
-            min(orig_w, b.x1 + pad_side),
+            min(max_x_bound, b.x1 + pad_side),
             min(orig_h, b.y1 + pad_bot),
         ])
 
-    # Neighbor-safe vertical clamping: never bleed padding past the midpoint of two vertically adjacent lines
+    # Neighbor-safe vertical clamping: never cut into core box [y0, y1] and prevent bleed into tight neighbors
     n = len(boxes)
     for i in range(n):
         for j in range(i + 1, n):
@@ -199,17 +206,215 @@ def apply_meetei_headroom(
             else:
                 upper_i, lower_i = j, i
                 upper_raw, lower_raw = b, a
+            if lower_raw.y_center <= upper_raw.y_center + 0.45 * min(upper_raw.height, lower_raw.height):
+                continue
             if lower_raw.y0 >= upper_raw.y1:
-                mid_y = (upper_raw.y1 + lower_raw.y0) // 2
-                # Clamp extra padding only (keep core unclipped box intact)
+                mid_y = int(round(upper_raw.y1 * 0.45 + lower_raw.y0 * 0.55))
                 padded[upper_i][3] = max(upper_raw.y1, min(padded[upper_i][3], mid_y + 2))
                 padded[lower_i][1] = min(lower_raw.y0, max(padded[lower_i][1], mid_y - 2))
+            else:
+                # Tightly stacked / slightly overlapping DBNet unclip boxes: cap extra padding to prevent neighbor bleed
+                u_cap = min(orig_h, upper_raw.y1 + max(4, int(upper_raw.height * 0.12)))
+                l_cap = max(0, lower_raw.y0 - max(4, int(lower_raw.height * 0.08)))
+                padded[upper_i][3] = min(padded[upper_i][3], u_cap)
+                padded[lower_i][1] = max(padded[lower_i][1], l_cap)
 
     out: List[TextBox] = []
-    for x0, y0, x1, y1 in padded:
+    for src, (x0, y0, x1, y1) in zip(boxes, padded):
         if x1 - x0 >= 10 and y1 - y0 >= 10:
-            out.append(TextBox(x0, y0, x1, y1))
+            out.append(TextBox(x0, y0, x1, y1, column_id=src.column_id))
     return out
+
+
+def compute_local_ink_map(gray: np.ndarray) -> np.ndarray:
+    """Compute binary ink mask via O(H*W) 2D integral-image box-mean subtraction (zero OpenCV!).
+
+    Works identically on light newsprint (dark ink on warm paper) and dark-mode UI (light text on black).
+    """
+    h, w = gray.shape
+    radius = max(10, int(round(min(h, w) * 0.045)))
+    # 2D integral image (padded with 1 top row and 1 left col of zeros)
+    integ = np.zeros((h + 1, w + 1), dtype=np.float64)
+    integ[1:, 1:] = np.cumsum(np.cumsum(gray.astype(np.float64), axis=0), axis=1)
+
+    ys = np.arange(h)
+    xs = np.arange(w)
+    y0 = np.maximum(0, ys - radius)
+    y1 = np.minimum(h, ys + radius + 1)
+    x0 = np.maximum(0, xs - radius)
+    x1 = np.minimum(w, xs + radius + 1)
+
+    box_sum = (
+        integ[y1[:, None], x1[None, :]]
+        - integ[y0[:, None], x1[None, :]]
+        - integ[y1[:, None], x0[None, :]]
+        + integ[y0[:, None], x0[None, :]]
+    )
+    areas = ((y1 - y0)[:, None] * (x1 - x0)[None, :]).astype(np.float64)
+    bg = (box_sum / np.maximum(1.0, areas)).astype(np.float32)
+
+    diff = np.abs(gray - bg)
+    p95 = float(np.percentile(diff[::2, ::2], 95)) if (h >= 8 and w >= 8) else float(np.percentile(diff, 95))
+    thresh = max(20.0, min(42.0, p95 * 0.32))
+    return diff >= thresh
+
+
+def detect_vertical_gutters(
+    ink: np.ndarray,
+    fg_mask: Optional[np.ndarray] = None,
+) -> List[Tuple[int, int]]:
+    """Detect pure-background vertical column gutters in multi-column newspaper layouts.
+
+    Returns list of `(gx0, gx1)` intervals in `ink` coordinates (empty for 1-column layouts).
+    """
+    map_h, map_w = ink.shape
+    if map_h < 32 or map_w < 64:
+        return []
+
+    if fg_mask is not None:
+        ys_fg = np.where(fg_mask.any(axis=1))[0]
+        if len(ys_fg) < 20:
+            return []
+        y0_all, y1_all = int(ys_fg[0]), int(ys_fg[-1]) + 1
+    else:
+        y0_all, y1_all = 0, map_h
+
+    span_y = y1_all - y0_all
+    if span_y < 30:
+        return []
+
+    def _find_in_band(by0: int, by1: int) -> List[Tuple[int, int]]:
+        if by1 - by0 < 30:
+            return []
+        col_d = ink[by0:by1, :].mean(axis=0)
+        act = np.where(col_d > 0.03)[0]
+        if len(act) < 30:
+            return []
+        cx0, cx1 = int(act[0]), int(act[-1])
+        cspan = cx1 - cx0
+        if cspan < 40:
+            return []
+        min_gw = max(5, int(round(cspan * 0.010)))
+        sx0 = cx0 + int(0.14 * cspan)
+        sx1 = cx1 - int(0.14 * cspan)
+
+        valleys: List[Tuple[int, int]] = []
+        in_v = False
+        vs = 0
+        for x in range(sx0, sx1):
+            if col_d[x] <= 0.018:
+                if not in_v:
+                    in_v = True
+                    vs = x
+            else:
+                if in_v:
+                    in_v = False
+                    if x - vs >= min_gw:
+                        valleys.append((vs, x))
+        if in_v and (sx1 - vs) >= min_gw:
+            valleys.append((vs, sx1))
+
+        res: List[Tuple[int, int]] = []
+        prev_x = cx0
+        for vx0, vx1 in valleys:
+            if (vx0 - prev_x) >= 0.16 * cspan and float(col_d[prev_x:vx0].mean()) > 0.035:
+                res.append((vx0, vx1))
+                prev_x = vx1
+        if res and ((cx1 - res[-1][1]) < 0.16 * cspan or float(col_d[res[-1][1] : cx1].mean()) <= 0.035):
+            res.pop()
+        return res
+
+    best: List[Tuple[int, int]] = []
+    for by0, by1 in (
+        (y0_all, y1_all),
+        (y0_all + int(0.24 * span_y), y1_all),
+        (y0_all + int(0.24 * span_y), y1_all - int(0.16 * span_y)),
+    ):
+        cand = _find_in_band(by0, by1)
+        if len(cand) > len(best):
+            best = cand
+    return best
+
+
+def carve_gutters_in_fg(
+    fg: np.ndarray,
+    ink: np.ndarray,
+    gutters_map: Sequence[Tuple[int, int]],
+) -> np.ndarray:
+    """Zero out verified white column gutters inside DBNet's foreground mask BEFORE BFS,
+    while preserving full-width headlines/banners whose ink crosses the gutter."""
+    if not gutters_map:
+        return fg
+    out = fg.copy()
+    win = np.ones(11, dtype=np.float32) / 11.0
+    for gx0, gx1 in gutters_map:
+        row_ink = ink[:, gx0:gx1].mean(axis=1).astype(np.float32)
+        smooth_ink = np.convolve(row_ink, win, mode="same")
+        clear_rows = smooth_ink <= 0.09
+        out[clear_rows, gx0:gx1] = False
+    return out
+
+
+def segment_columns_and_merge_lines(
+    raw_boxes: Sequence[TextBox],
+    orig_w: int,
+    orig_h: int,
+    gutters_orig: Sequence[Tuple[int, int]] = (),
+) -> List[TextBox]:
+    """Partition raw boxes into [Top Banners (-1)] -> [Col 0..K-1] -> [Bottom Footers (100)],
+    merging lines and applying headroom strictly within each column zone."""
+    if not raw_boxes:
+        return []
+    if not gutters_orig:
+        merged = merge_boxes_into_lines(raw_boxes)
+        return apply_meetei_headroom(merged, orig_w, orig_h)
+
+    gutters_with_mid = [(g0, g1, (g0 + g1) // 2) for g0, g1 in gutters_orig]
+    n_cols = len(gutters_with_mid) + 1
+    col_bounds: List[Tuple[int, int]] = []
+    prev_x = 0
+    for _, _, gmid in gutters_with_mid:
+        col_bounds.append((prev_x, gmid))
+        prev_x = gmid
+    col_bounds.append((prev_x, orig_w))
+
+    banner_boxes: List[TextBox] = []
+    col_raw: List[List[TextBox]] = [[] for _ in range(n_cols)]
+    for b in raw_boxes:
+        er = int(b.height * 0.15)
+        bx0_core, bx1_core = b.x0 + er, b.x1 - er
+        crosses = any(bx0_core < gx0 and bx1_core > gx1 for gx0, gx1, _ in gutters_with_mid)
+        if crosses:
+            banner_boxes.append(b)
+        else:
+            cx = 0.5 * (b.x0 + b.x1)
+            cid = 0
+            for i, (c0, c1) in enumerate(col_bounds):
+                if c0 <= cx <= c1:
+                    cid = i
+                    break
+            c0, c1 = col_bounds[cid]
+            cb = TextBox(max(b.x0, c0), b.y0, min(b.x1, c1), b.y1, column_id=cid)
+            if cb.width >= 10:
+                col_raw[cid].append(cb)
+
+    all_body_ys = [b.y_center for cl in col_raw for b in cl]
+    body_mid_y = float(median(all_body_ys)) if all_body_ys else orig_h * 0.5
+    top_banners = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=-1) for b in banner_boxes if b.y_center < body_mid_y]
+    bot_banners = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=100) for b in banner_boxes if b.y_center >= body_mid_y]
+
+    result: List[TextBox] = []
+    if top_banners:
+        m = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=-1) for b in merge_boxes_into_lines(top_banners)]
+        result.extend(apply_meetei_headroom(m, orig_w, orig_h))
+    for cid in range(n_cols):
+        if col_raw[cid]:
+            m = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=cid) for b in merge_boxes_into_lines(col_raw[cid])]
+            result.extend(apply_meetei_headroom(m, orig_w, orig_h, col_bounds=col_bounds[cid]))
+    if bot_banners:
+        m = [TextBox(b.x0, b.y0, b.x1, b.y1, column_id=100) for b in merge_boxes_into_lines(bot_banners)]
+        result.extend(apply_meetei_headroom(m, orig_w, orig_h))
+    return result
 
 
 class DbNetDetectorMirror:
@@ -238,7 +443,8 @@ class DbNetDetectorMirror:
         dst_h = max(32, int(math.ceil((orig_h * scale) / 32.0) * 32))
         resized = rgb if (dst_w == orig_w and dst_h == orig_h) else rgb.resize((dst_w, dst_h), Image.Resampling.BILINEAR)
 
-        arr = np.asarray(resized, dtype=np.float32) / 255.0  # [H, W, 3] RGB
+        arr_rgb = np.asarray(resized, dtype=np.float32)  # [H, W, 3] RGB
+        arr = arr_rgb / 255.0
         if use_bgr:
             arr = arr[:, :, ::-1]  # BGR matching RapidOCR / PaddleOCR
         mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -258,9 +464,24 @@ class DbNetDetectorMirror:
             dil[:-1, :-1] |= fg[1:, 1:]
             fg = dil
 
-        visited = np.zeros((map_h, map_w), dtype=bool)
         sx = orig_w / float(map_w)
         sy = orig_h / float(map_h)
+
+        gutters_orig: List[Tuple[int, int]] = []
+        if merge_lines:
+            gray = 0.299 * arr_rgb[:, :, 0] + 0.587 * arr_rgb[:, :, 1] + 0.114 * arr_rgb[:, :, 2]
+            if gray.shape != (map_h, map_w):
+                gray = np.asarray(
+                    Image.fromarray(gray.astype(np.uint8)).resize((map_w, map_h), Image.Resampling.BILINEAR),
+                    dtype=np.float32,
+                )
+            ink = compute_local_ink_map(gray)
+            gutters_map = detect_vertical_gutters(ink, fg_mask=fg)
+            if gutters_map:
+                fg = carve_gutters_in_fg(fg, ink, gutters_map)
+                gutters_orig = [(int(round(g0 * sx)), int(round(g1 * sx))) for g0, g1 in gutters_map]
+
+        visited = np.zeros((map_h, map_w), dtype=bool)
 
         raw_boxes: List[TextBox] = []
         ys, xs = np.where(fg)
@@ -325,8 +546,7 @@ class DbNetDetectorMirror:
             return [TextBox(0, 0, orig_w, orig_h)]
 
         if merge_lines:
-            merged = merge_boxes_into_lines(raw_boxes)
-            return apply_meetei_headroom(merged, orig_w, orig_h)
+            return segment_columns_and_merge_lines(raw_boxes, orig_w, orig_h, gutters_orig=gutters_orig)
         raw_boxes.sort(key=lambda b: (b.y0 // 24, b.x0))
         return raw_boxes
 
@@ -534,8 +754,10 @@ def run_end_to_end(
             inverts += 1
 
     raw_tuples = [(b.x0, b.y0, b.x1, b.y1) for b in boxes]
+    box_col_map = {t: b.column_id for t, b in zip(raw_tuples, boxes)}
     kb, kt, kc = filter_meetei_noise_lines(raw_tuples, texts, confs, enabled=True)
-    _, sentences = group_lines_to_paragraphs_and_sentences(kb, kt, kc)
+    kcids = [box_col_map.get(t, 0) for t in kb]
+    _, sentences = group_lines_to_paragraphs_and_sentences(kb, kt, kc, column_ids=kcids)
     total_ms = (time.perf_counter() - t0) * 1000.0
     return {
         "n_boxes": len(boxes),

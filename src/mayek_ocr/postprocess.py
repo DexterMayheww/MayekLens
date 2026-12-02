@@ -31,6 +31,7 @@ class OCRLine:
     box: Box
     text: str
     confidence: float = 1.0
+    column_id: int = 0
 
     @property
     def width(self) -> int:
@@ -137,46 +138,53 @@ def filter_meetei_noise_lines(
 
 
 def merge_same_row_lines(lines: Sequence[OCRLine]) -> List[OCRLine]:
-    """Merge horizontal CRAFT fragments that belong to the same visual line."""
+    """Merge horizontal fragments on the same visual line strictly within each column zone."""
     valid = [ln for ln in lines if ln.text.strip()]
     if len(valid) <= 1:
         return list(valid)
 
-    # Sort top-to-bottom first, then cluster rows by vertical overlap / center proximity
-    ordered = sorted(valid, key=lambda ln: (ln.y_center, ln.box[0]))
-    rows: List[List[OCRLine]] = []
-    for ln in ordered:
-        placed = False
-        for row in rows:
-            ref_y = sum(r.y_center for r in row) / len(row)
-            ref_h = median([r.height for r in row])
-            if abs(ln.y_center - ref_y) <= 0.48 * min(ref_h, ln.height):
-                row.append(ln)
-                placed = True
-                break
-        if not placed:
-            rows.append([ln])
+    # Preserve column reading order: Top Banners (-1) -> Body Cols (0..K-1) -> Bottom Footers (>=100)
+    by_col: dict[int, List[OCRLine]] = {}
+    for ln in valid:
+        by_col.setdefault(ln.column_id, []).append(ln)
 
     merged: List[OCRLine] = []
-    for row in sorted(rows, key=lambda r: sum(x.y_center for x in r) / len(r)):
-        row.sort(key=lambda ln: ln.box[0])
-        cur = row[0]
-        for nxt in row[1:]:
-            gap_x = nxt.box[0] - cur.box[2]
-            ref_h = min(cur.height, nxt.height)
-            # Merge if close horizontally; otherwise keep separate (e.g. two-column layout)
-            if gap_x <= 2.6 * ref_h:
-                w1, w2 = max(len(cur.text), 1), max(len(nxt.text), 1)
-                comb_conf = (cur.confidence * w1 + nxt.confidence * w2) / (w1 + w2)
-                cur = OCRLine(
-                    box=_union_boxes([cur.box, nxt.box]),
-                    text=f"{cur.text.strip()} {nxt.text.strip()}",
-                    confidence=comb_conf,
-                )
-            else:
-                merged.append(cur)
-                cur = nxt
-        merged.append(cur)
+    for col_id in sorted(by_col.keys()):
+        col_lines = by_col[col_id]
+        ordered = sorted(col_lines, key=lambda ln: (ln.y_center, ln.box[0]))
+        rows: List[List[OCRLine]] = []
+        for ln in ordered:
+            placed = False
+            for row in rows:
+                ref_y = sum(r.y_center for r in row) / len(row)
+                ref_h = median([r.height for r in row])
+                if abs(ln.y_center - ref_y) <= 0.48 * min(ref_h, ln.height):
+                    row.append(ln)
+                    placed = True
+                    break
+            if not placed:
+                rows.append([ln])
+
+        for row in sorted(rows, key=lambda r: sum(x.y_center for x in r) / len(r)):
+            row.sort(key=lambda ln: ln.box[0])
+            cur = row[0]
+            for nxt in row[1:]:
+                gap_x = nxt.box[0] - cur.box[2]
+                ref_h = min(cur.height, nxt.height)
+                # Merge if close horizontally; otherwise keep separate
+                if gap_x <= 2.6 * ref_h:
+                    w1, w2 = max(len(cur.text), 1), max(len(nxt.text), 1)
+                    comb_conf = (cur.confidence * w1 + nxt.confidence * w2) / (w1 + w2)
+                    cur = OCRLine(
+                        box=_union_boxes([cur.box, nxt.box]),
+                        text=f"{cur.text.strip()} {nxt.text.strip()}",
+                        confidence=comb_conf,
+                        column_id=col_id,
+                    )
+                else:
+                    merged.append(cur)
+                    cur = nxt
+            merged.append(cur)
     return merged
 
 
@@ -187,7 +195,7 @@ def _horizontal_overlap_ratio(a: Box, b: Box) -> float:
 
 
 def cluster_lines_into_paragraphs(lines: Sequence[OCRLine]) -> List[List[OCRLine]]:
-    """Group reading-order visual lines into spatial paragraphs."""
+    """Group reading-order visual lines into spatial paragraphs, respecting multi-column boundaries."""
     ordered = merge_same_row_lines(lines)
     if len(ordered) <= 1:
         return [ordered] if ordered else []
@@ -195,11 +203,12 @@ def cluster_lines_into_paragraphs(lines: Sequence[OCRLine]) -> List[List[OCRLine
     heights = [ln.height for ln in ordered]
     h_med = float(median(heights))
 
-    # Estimate typical inter-line vertical gap (35th percentile of small positive gaps)
+    # Estimate typical inter-line vertical gap strictly within the same column
     pos_gaps = sorted(
         ordered[i].box[1] - ordered[i - 1].box[3]
         for i in range(1, len(ordered))
-        if ordered[i].box[1] >= ordered[i - 1].box[3] - 0.25 * h_med
+        if ordered[i].column_id == ordered[i - 1].column_id
+        and ordered[i].box[1] >= ordered[i - 1].box[3] - 0.25 * h_med
     )
     if pos_gaps:
         p35_idx = min(len(pos_gaps) - 1, max(0, int(len(pos_gaps) * 0.35)))
@@ -214,15 +223,30 @@ def cluster_lines_into_paragraphs(lines: Sequence[OCRLine]) -> List[List[OCRLine
     for ln in ordered[1:]:
         cur_para = paragraphs[-1]
         prev = cur_para[-1]
+
+        if ln.column_id != prev.column_id:
+            # Always break between banners/footers and body columns; between consecutive body
+            # columns, flow seamlessly if the previous column ended mid-sentence (no terminator).
+            is_zone_banner = (
+                prev.column_id < 0 or ln.column_id < 0 or prev.column_id >= 100 or ln.column_id >= 100
+            )
+            prev_terminated = bool(_ENDS_WITH_TERM_RE.search(prev.text))
+            if is_zone_banner or prev_terminated:
+                paragraphs.append([ln])
+            else:
+                cur_para.append(ln)
+            continue
+
         gap_y = ln.box[1] - prev.box[3]
         h_ratio = max(prev.height, ln.height) / max(1, min(prev.height, ln.height))
         h_ov = _horizontal_overlap_ratio(prev.box, ln.box)
 
-        para_x0 = min(x.box[0] for x in cur_para)
-        para_x1 = max(x.box[2] for x in cur_para)
+        same_col_para = [x for x in cur_para if x.column_id == ln.column_id]
+        para_x0 = min(x.box[0] for x in same_col_para) if same_col_para else prev.box[0]
+        para_x1 = max(x.box[2] for x in same_col_para) if same_col_para else prev.box[2]
         para_w = max(1, para_x1 - para_x0)
         prev_ended_short = (
-            len(cur_para) >= 2
+            len(same_col_para) >= 2
             and (prev.box[2] < para_x1 - 0.32 * para_w)
             and bool(_ENDS_WITH_TERM_RE.search(prev.text))
         )
@@ -266,11 +290,13 @@ def group_lines_to_paragraphs_and_sentences(
     boxes: Sequence[Box],
     texts: Sequence[str],
     confs: Sequence[float],
+    column_ids: Sequence[int] | None = None,
 ) -> Tuple[List[ParagraphBlock], List[SentenceGroup]]:
     """Group raw CRAFT+OCR line predictions into spatial paragraphs and complete Meiteilon sentences."""
+    cids = list(column_ids) if column_ids is not None else [0] * len(boxes)
     raw_lines = [
-        OCRLine(box=b, text=t, confidence=c)
-        for b, t, c in zip(boxes, texts, confs)
+        OCRLine(box=b, text=t, confidence=c, column_id=cid)
+        for b, t, c, cid in zip(boxes, texts, confs, cids)
         if t and t.strip()
     ]
     if not raw_lines:

@@ -186,3 +186,45 @@ def test_warm_start_loads_weights_without_optimizer_state(tmp_path: Path):
 
     for (k1, v1), (k2, v2) in zip(m1.state_dict().items(), m2.state_dict().items()):
         assert k1 == k2 and torch.equal(v1, v2)
+
+
+def test_ratha99_split_legacy_runs_preserves_decimals_and_punctuation():
+    pytest.importorskip("cv2")
+    from mayek_ocr.data.synth_printed import LegacyKeymap, RATHA99_FORBIDDEN_PASSTHROUGH, RATHA99_UNICODE_TO_LEGACY
+
+    ratha = LegacyKeymap(RATHA99_UNICODE_TO_LEGACY, forbidden_passthrough=RATHA99_FORBIDDEN_PASSTHROUGH)
+    # Decimal Meetei number `꯵.꯵` + Cheikhei `꯫`: digits & Cheikhei stay legacy (True), `.` splits to Latin (False)
+    runs = ratha.split_legacy_runs("꯵.꯵ ꯌꯨꯍꯥ꯫")
+    assert runs is not None
+    assert runs[0] == ("5", True)
+    assert runs[1] == (".", False)
+    assert runs[2][1] is True and runs[2][0].startswith("5 ") and runs[2][0].endswith("!")
+
+
+def test_corpus_builder_v22_preserves_cheikhei_and_apun_unap_drills():
+    from mayek_ocr.data.corpus_builder import (
+        APUN_CHAR,
+        CHEIKHEI_CHAR,
+        UNAP_CHAR,
+        _extract_lines_from_docs,
+        generate_apun_unap_drills,
+        generate_rare_orthographic_drills,
+    )
+    from mayek_ocr.unicode_grammar import MeeteiMayekVocab
+
+    vocab = MeeteiMayekVocab()
+    docs = [
+        "ꯃꯅꯤꯄꯨꯔ ꯂꯩꯉꯥꯛ ꯏꯝꯐꯥꯜ꯫ ꯌꯨꯍꯥ ꯑꯗꯨ ꯉꯁꯤ ꯍꯥꯈꯤꯕꯅꯤ꯫ ꯃꯤꯌꯥꯝꯅ ꯆꯦꯛꯁꯤꯟ ꯊꯧꯔꯥꯡ ꯂꯧꯈꯠꯈꯤ꯫"
+    ]
+    extracted = _extract_lines_from_docs(docs, vocab, limit=50, seed=7)
+    assert any(CHEIKHEI_CHAR in ln for ln in extracted), "Expected preserved Cheikhei in extracted lines"
+
+    drills = generate_rare_orthographic_drills(vocab, count=120, seed=42)
+    assert any("," in ln or ":" in ln or "(" in ln for ln in drills)
+    assert any("." in ln for ln in drills)
+    assert any("/" in ln for ln in drills)
+    assert any(CHEIKHEI_CHAR in ln[:-1] for ln in drills), "Expected mid-line Cheikhei drills"
+
+    apun_drills = generate_apun_unap_drills(vocab, count=60, seed=42)
+    assert len(apun_drills) >= 50
+    assert any((APUN_CHAR in ln and UNAP_CHAR in ln) for ln in apun_drills)

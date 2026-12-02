@@ -212,6 +212,68 @@ class LegacyKeymap:
             i += 1
         return "".join(out)
 
+    def split_legacy_runs(self, text: str) -> Optional[List[Tuple[str, bool]]]:
+        """Translate Meetei Mayek characters into legacy font runs `(seg, True)` while splitting
+        forbidden ASCII passthrough characters (e.g. `.`, `!`, `0-9` in RATHA99) into Latin fallback
+        runs `(seg, False)` so lines with decimals/punctuation render cleanly in RATHA99 with zero drops."""
+        if not text:
+            return []
+        chars = list(text)
+        if self.pre_base_marks:
+            pre_set = set(self.pre_base_marks)
+            reordered: List[str] = []
+            for ch in chars:
+                if ch in pre_set and reordered and reordered[-1] in NATIVE_56_SET and reordered[-1] not in COMBINING_MARK_SET:
+                    base = reordered.pop()
+                    reordered.append(ch)
+                    reordered.append(base)
+                else:
+                    reordered.append(ch)
+            seq = "".join(reordered)
+        else:
+            seq = text
+
+        forbidden_set = set(self.forbidden_passthrough)
+        max_key_len = max((len(k) for k in self.unicode_to_legacy), default=1)
+        runs: List[Tuple[str, bool]] = []
+        buf: List[str] = []
+        cur_is_legacy: Optional[bool] = None
+
+        def _push(piece: str, is_leg: bool) -> None:
+            nonlocal cur_is_legacy
+            if cur_is_legacy is not None and cur_is_legacy != is_leg and buf:
+                runs.append(("".join(buf), cur_is_legacy))
+                buf.clear()
+            cur_is_legacy = is_leg
+            buf.append(piece)
+
+        i = 0
+        n = len(seq)
+        while i < n:
+            matched = False
+            for span in range(min(max_key_len, n - i), 0, -1):
+                sub = seq[i : i + span]
+                if sub in self.unicode_to_legacy:
+                    _push(self.unicode_to_legacy[sub], True)
+                    i += span
+                    matched = True
+                    break
+            if matched:
+                continue
+            ch = seq[i]
+            if ch in NATIVE_56_SET:
+                # Unmapped Meetei codepoint -> cannot render cleanly in this legacy font
+                return None
+            if ch in forbidden_set:
+                _push(ch, False)
+            else:
+                _push(ch, True if cur_is_legacy is None else cur_is_legacy)
+            i += 1
+
+        if buf and cur_is_legacy is not None:
+            runs.append(("".join(buf), cur_is_legacy))
+        return runs
+
 
 @dataclass(frozen=True)
 class FontSpec:
@@ -446,17 +508,22 @@ def _render_text_ink_mask(
 # ---------------------------------------------------------------------------
 
 def _apply_morph_stroke_weight(mask: np.ndarray, rng: random.Random, prob: float = 0.55) -> np.ndarray:
-    """Randomly erode (hairline newsprint) or dilate (heavy display/ink-bleed) glyph strokes."""
+    """Randomly erode (hairline newsprint) or dilate (heavy display/ink-bleed) glyph strokes.
+
+    Strictly caps erosion at 2x2 so tiny 2px Cheitap dots (Unap ꯨ, Nung ꯪ) and punctuation (`,`, `.`, `:`)
+    are never wiped out on 32-44px renders.
+    """
     if rng.random() >= prob:
         return mask
-    k = rng.choice([2, 3])
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-    if rng.random() < 0.45:
+    if rng.random() < 0.30:
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2, 2))
         out = cv2.erode(mask, kernel, iterations=1)
         # Guard against erasing ultra-thin strokes completely
-        if int((out > 40).sum()) < max(16, int((mask > 40).sum() * 0.25)):
+        if int((out > 40).sum()) < max(16, int((mask > 40).sum() * 0.35)):
             return mask
         return out
+    k = rng.choice([2, 3])
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
     return cv2.dilate(mask, kernel, iterations=1)
 
 
@@ -761,6 +828,24 @@ def _composite_newsprint(ink_mask: np.ndarray, rng: random.Random) -> np.ndarray
     canvas = canvas * (1.0 - ink_f[:, :, None]) + ink_col[None, None, :] * ink_f[:, :, None]
     arr = np.clip(canvas, 0, 255).astype(np.uint8)
 
+    # Occasional adjacent-line stroke peek at very top/bottom border (simulates tightly stacked newsprint lines)
+    if rng.random() < 0.35 and h >= 28:
+        peek_col = (int(ink_val + 10), int(ink_val + 10), int(ink_val + 12))
+        if rng.random() < 0.65:
+            # Top border peek (bottom tips of previous line's Unap/Apun)
+            peek_h = rng.randint(2, min(5, h // 10))
+            for _ in range(rng.randint(2, 6)):
+                px0 = rng.randint(0, max(0, w - 18))
+                px1 = min(w - 1, px0 + rng.randint(6, 28))
+                cv2.rectangle(arr, (px0, 0), (px1, peek_h), peek_col, -1)
+        if rng.random() < 0.65:
+            # Bottom border peek (top tips of next line's Nung/Onap)
+            peek_h = rng.randint(2, min(5, h // 10))
+            for _ in range(rng.randint(2, 6)):
+                px0 = rng.randint(0, max(0, w - 18))
+                px1 = min(w - 1, px0 + rng.randint(5, 22))
+                cv2.rectangle(arr, (px0, h - peek_h), (px1, h - 1), peek_col, -1)
+
     # Occasional newspaper column divider / rule line near margin
     if rng.random() < 0.35:
         rule_col = (int(ink_val + 25), int(ink_val + 25), int(ink_val + 25))
@@ -816,10 +901,17 @@ def compose_styled_line(
         arr = _composite_newsprint(warped_mask, rng)
     else:
         if profile == "clean_print":
-            bg_val = rng.randint(242, 255)
-            bg_rgb = (bg_val, bg_val, bg_val)
-            fg_val = rng.randint(10, 45)
-            fg_rgb = (fg_val, fg_val, fg_val)
+            if rng.random() < 0.22:
+                # Crisp dark-mode UI (light text on pure black / Material #121212)
+                bg_val = rng.randint(0, 28)
+                bg_rgb = (bg_val, bg_val, bg_val)
+                fg_val = rng.randint(220, 255)
+                fg_rgb = (fg_val, fg_val, fg_val)
+            else:
+                bg_val = rng.randint(242, 255)
+                bg_rgb = (bg_val, bg_val, bg_val)
+                fg_val = rng.randint(10, 45)
+                fg_rgb = (fg_val, fg_val, fg_val)
         elif profile == "textbook_photo":
             base = rng.randint(215, 248)
             bg_rgb = (
@@ -903,20 +995,28 @@ def render_synthetic_line(
 ) -> Tuple[Image.Image, int]:
     """Render one Meetei Mayek line across Unicode or legacy fonts with realistic domain styling."""
     specs = list(font_specs) if font_specs is not None else build_font_specs(font_paths)
-    spec = sample_balanced_font(specs, rng)
+    # Give Noto Sans Meetei Mayek 55% weight on Apun+Unap lines so all 8 Noto weights learn the tight glyph collision
+    if ("\uabed" in text and "\uabe8" in text) and rng.random() < 0.55:
+        noto_specs = [s for s in specs if s.family == "NotoSansMeeteiMayek"]
+        spec = rng.choice(noto_specs) if noto_specs else sample_balanced_font(specs, rng)
+    else:
+        spec = sample_balanced_font(specs, rng)
 
-    render_text = text
     use_raqm = True
+    runs: List[Tuple[str, bool]]
     if spec.keymap is not None:
-        translated = spec.keymap.translate(text)
-        if translated is not None:
-            render_text = translated
+        leg_runs = spec.keymap.split_legacy_runs(text)
+        if leg_runs is not None:
+            runs = leg_runs
             use_raqm = False
         else:
-            # Fallback to a Unicode font if this line contains chars absent from the legacy keymap
+            # Fallback to a Unicode font if this line contains unmapped Meetei codepoints
             unicode_specs = [s for s in specs if s.keymap is None]
             if unicode_specs:
                 spec = sample_balanced_font(unicode_specs, rng)
+            runs = _split_script_runs(text)
+    else:
+        runs = _split_script_runs(text)
 
     font_size = rng.choice([28, 32, 36, 40, 44, 48])
     key = (str(spec.path), font_size, use_raqm)
@@ -925,7 +1025,8 @@ def render_synthetic_line(
     font = font_cache[key]
 
     latin_font: Optional[ImageFont.FreeTypeFont] = None
-    if use_raqm:
+    needs_latin = any(not is_mtei for _, is_mtei in runs)
+    if use_raqm or needs_latin:
         latin_path = _find_latin_fallback_font()
         if latin_path is not None:
             lkey = (str(latin_path), font_size, True)
@@ -933,10 +1034,14 @@ def render_synthetic_line(
                 font_cache[lkey] = _load_font(latin_path, font_size, use_raqm=True)
             latin_font = font_cache[lkey]
 
-    pad_x = rng.randint(14, 24)
-    pad_top = rng.randint(14, 24)
-    pad_bot = rng.randint(14, 22)
-    runs = _split_script_runs(render_text) if use_raqm else [(render_text, True)]
+    pad_x = rng.randint(12, 22)
+    if profile == "newsprint" and rng.random() < 0.45:
+        # Tight vertical crops matching real densely stacked Hueiyen Lanpao newsprint lines
+        pad_top = rng.randint(4, 12)
+        pad_bot = rng.randint(4, 12)
+    else:
+        pad_top = rng.randint(12, 24)
+        pad_bot = rng.randint(12, 22)
     ink_mask = _render_text_ink_mask(
         runs=runs,
         mtei_font=font,
