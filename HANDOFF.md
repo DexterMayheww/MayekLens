@@ -1,22 +1,29 @@
 # Session Handoff — **MayekLens: Offline Google Lens-Style Meetei Mayek OCR App + Newspaper/MV Font Training**
 
-**Last Updated:** 2026-12-02 (Phase 1 Code & Exact Fonts Complete — Ready to Generate & Train `v2.1`!)  
+**Last Updated:** 2026-12-02 (Phase 1 `v2.1` Trained `99.58%` + Phase 2 Offline Android APK `56.89 MB` Built & Saved to Drive!)  
 **Workspace:** `c:\Users\Renn\Documents\Projects\AI` (Standalone Git repo on `main`)  
 **GitHub Remote:** `https://github.com/DexterMayheww/MayekLens.git` (**Public**)  
-**Latest Verified Code:** Phase 1 engine, exact Hueiyen Lanpao & MV fonts (`fonts/`), and `37/37 pytest` passing on Colab T4.
+**Latest Verified Code:** Phase 1 `v2.1` (`99.58%` val acc), Mobile ONNX opset-17 INT8 (`99.43%` acc, `0.038%` CER delta), `39/39 pytest` passing, and `MayekLens-OCR-v2.1-arm64-v8a.apk` (`56.89 MB`) built & saved to Drive.
 
-### Phase 1 Ready-to-Run Status (Pick Up Straight Here!)
-- **Exact Missing Fonts FOUND & Verified Pixel-for-Pixel Against `clippings/`:**
-  - `fonts/RATHA99.TTF` + `fonts/RATHA.TTF` (from E-Pao `HLeyekFont.zip`) = exact **Hueiyen Lanpao** newspaper & MV title font (`Newspaper1/2`, `music3` title).
-  - `fonts/rathayek.TTF` (from `HLeyekFont.zip`) = exact **Music-Video credits & signboard font** (`music1/2/3/4/6`).
-  - `fonts/Eeyek-Regular.ttf` (from SIL `Eeyek-2.000.zip`) + `NotoSansMeeteiMayek` (8 weights Thin–Black) + `fonts/EPAOMAYEK.TTF` (archived in `fonts/`, skipped unless keymap added).
-  - Audited 56-char `RATHA99` keymap wired into `synth_printed.py` & `fonts/RATHA99.keymap.json` (fixed `U+ABE2 ꯢ -> '='` since `']'` is tofu, blocked ASCII `0-9/!/.` passthrough so labels stay 100% clean).
-  - Balanced 4-family sampling: **25% NotoSans / 25% Eeyek / 25% RATHA_Newspaper / 25% Rathayek_MV**.
-- **Local Untracked Files (DO NOT commit blindly):** `clippings/` (real newspaper & MV test benchmark images!), `notebooks/updated_week1_hod_poc.ipynb` (1.2 MB output-heavy Phase 0 notebook).
-- **Immediate Next Step on Colab (`notebooks/phase1_newspaper_mv_training.ipynb`):**
-  1. Generate **48K train / 3K val** multi-font + `newsprint` + `mv_subtitle` dataset on CPU runtime -> inspect QA contact sheet -> archive `synth_phase1.tar` to Drive.
-  2. Switch to **L4 (BF16)** or **T4 (FP16)** -> warm-start `MayekFormer-2D v2.1` (`--preset phase1_v21 --init-from /content/drive/MyDrive/MayekLens/checkpoints/week1_poc/best.pt`, `epochs=14`, `lr=2.5e-4`).
-  3. Benchmark Phase 0 (`week1_poc/best.pt`) vs Phase 1 (`phase1_v21/best.pt`) directly on `clippings/Newspaper1.jpeg`, `Newspaper2.jpeg`, and `music1..6.png`, then move straight into **Phase 2** (ONNX INT8 export + offline Android app).
+### Phase 1 & Phase 2 Completed Status (Ready to Sideload on Redmi Note 8 Pro!)
+- **Phase 1 — `MayekFormer-2D v2.1` Trained & Verified (`99.58%` Val Char Acc):**
+  - Generated **47,999 train / 3,000 val** multi-font lines (`NotoSansMeeteiMayek`, `Eeyek`, `RATHA99`/`RATHA` Hueiyen Lanpao, `rathayek` MV) -> archived `synth_phase1.tar` (`392.3 MB`) + `qa_contact_sheet_phase1.png` to Drive.
+  - Warm-started 14 epochs from `week1_poc/best.pt` on Colab T4 (`--preset phase1_v21`):
+    - **Epoch 14/14:** **`99.58%` Ultra / `99.56%` Fast-CTC** (`DiacER=0.50%`), saved to `/content/drive/MyDrive/MayekLens/checkpoints/phase1_v21/best.pt` (`262.45 MB`).
+  - **Phase 0 vs. Phase 1 Per-Profile Benchmark (3,000 val lines):**
+    - Overall: `70.10%` -> **`99.35%`** (`+29.25%`)
+    - `newsprint`: `61.30%` -> **`98.77%`** (`+37.47%`)
+    - `mv_subtitle`: `58.76%` -> **`99.23%`** (`+40.47%`)
+    - `clean_print`: `90.19%` -> **`99.99%`** (`0.00%` DiacER)
+- **Phase 2 — Mobile ONNX INT8 & Offline Google Lens Android APK (`56.89 MB`):**
+  - `scripts/export_onnx_mobile.py` + `tests/test_onnx_export.py` (`39/39 pytest` passing): `100.0%` INT8 argmax parity across all 5 dynamic buckets (`128..768`), **`99.43%` ONNX INT8 Char Acc** vs `99.40%` PyTorch FP32 (`CER delta = 0.038%`).
+  - Saved mobile ONNX bundle to `/content/drive/MyDrive/MayekLens/releases/mobile_onnx/`: `mayekformer_ctc_int8.onnx` (`30.31 MB`), `mayekformer_refine_int8.onnx` (`4.87 MB`), `dbnet_ppocrv4_int8.onnx` (`2.32 MB`), `vocab_mtei.json`.
+  - Built signed release APK (`android_app/` via ephemeral `/content/work/android-sdk` + Gradle 8.9):
+    - **`/content/drive/MyDrive/MayekLens/releases/MayekLens-OCR-v2.1-arm64-v8a.apk` (`56.89 MB`, strictly `['arm64-v8a']`, strictly offline OCR-only, zero `INTERNET` permission)**.
+- **Immediate Next Steps (User Testing + Phase 3):**
+  1. Download `MayekLens-OCR-v2.1-arm64-v8a.apk` from Google Drive (`MyDrive/MayekLens/releases/`) and sideload onto the **Redmi Note 8 Pro** -> test live camera reticle, freeze-frame, and bottom-left `Add photo` cropper on `clippings/Newspaper1.jpeg`, `Newspaper2.jpeg`, and `music1..6.png` completely offline!
+  2. Optional: upload `clippings/` to Drive `MayekLens/clippings/` and run `scripts/benchmark_clippings.py` to log exact real-clipping scores for the NIELIT thesis report, then move to **Phase 3 (Handwriting Expansion)** once filled 56-char A4 sheets are ready.
+- **Local Untracked Files (DO NOT commit blindly):** `clippings/`, `notebooks/updated_week1_hod_poc.ipynb`.
 
 ---
 
