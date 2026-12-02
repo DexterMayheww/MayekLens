@@ -16,8 +16,11 @@ Usage on Colab Pro (T4 recommended during pitch to minimize CU burn):
 from __future__ import annotations
 
 import argparse
+import base64
 import html
 import inspect
+import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -37,55 +40,37 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT))
 
+from demo.lens_ui import (
+    LENS_CSS,
+    LENS_HEAD_JS,
+    NATIVE_CAMERA_WITH_CROP_JS,
+    OPEN_FULLSCREEN_LENS_JS,
+    OPEN_PHOTO_CROP_JS,
+)
 from demo.overlay_renderer import OverlayBlock, render_detection_boxes_overlay, render_paragraph_overlay
 from mayek_ocr.data.dataset import pick_width_bucket, preprocess_line_image
 from mayek_ocr.data.sheet_to_font import extract_sheet_glyphs
 from mayek_ocr.models.mayekformer import MayekFormer2D, MayekFormerConfig
 from mayek_ocr.orientation import OrientationResult, count_meetei_chars, detect_and_orient_image
-from mayek_ocr.postprocess import ParagraphBlock, SentenceGroup, group_lines_to_paragraphs_and_sentences
+from mayek_ocr.postprocess import (
+    ParagraphBlock,
+    SentenceGroup,
+    filter_meetei_noise_lines,
+    group_lines_to_paragraphs_and_sentences,
+)
 from mayek_ocr.unicode_grammar import MeeteiMayekVocab
 
-HEAD_HTML = """
+HEAD_HTML = (
+    """
 <meta name="color-scheme" content="light dark" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Meetei+Mayek:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
 """
+    + LENS_HEAD_JS
+)
 
-# Triggers phone native rear camera app directly and feeds the snapped photo into Gradio's image dropzone
-NATIVE_CAMERA_JS = """
-() => {
-  const picker = document.createElement('input');
-  picker.type = 'file';
-  picker.accept = 'image/*';
-  picker.setAttribute('capture', 'environment');
-  picker.onchange = () => {
-    const file = picker.files && picker.files[0];
-    if (!file) return;
-    const inject = () => {
-      const root = document.getElementById('ml-photo-input');
-      if (!root) return false;
-      const target = root.querySelector('input[type="file"]');
-      if (!target) return false;
-      const dt = new DataTransfer();
-      dt.items.add(file);
-      target.files = dt.files;
-      target.dispatchEvent(new Event('change', { bubbles: true }));
-      target.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
-    };
-    if (!inject()) {
-      const root = document.getElementById('ml-photo-input');
-      const clearBtn = root && (root.querySelector('button[aria-label="Clear"]') || root.querySelector('button[aria-label="Remove Image"]') || root.querySelector('.icon-button-wrapper button:last-child'));
-      if (clearBtn) clearBtn.click();
-      setTimeout(inject, 140);
-    }
-  };
-  picker.click();
-}
-"""
-
-CUSTOM_CSS = """
+CUSTOM_CSS = LENS_CSS + """
 :root {
   color-scheme: light dark;
   --ml-bg: #f7f7f5;
@@ -1183,6 +1168,7 @@ class MayekLensPoC:
         orientation_mode: str = "auto",
         group_sentences: bool = True,
         show_ar_frames: bool = True,
+        filter_noise: bool = True,
     ):
         if image_np is None:
             return None, _render_empty_html("Upload or snap a Meetei Mayek textbook, newspaper, or signboard photo."), ""
@@ -1197,6 +1183,8 @@ class MayekLensPoC:
         work_img = orient.image_rgb
         boxes = orient.boxes
         raw_texts, raw_confs, ms_line = self.recognize_crops(work_img, boxes, mode=decode_mode)
+        if filter_noise and not single_line:
+            boxes, raw_texts, raw_confs = filter_meetei_noise_lines(boxes, raw_texts, raw_confs, enabled=True)
         use_grouping = bool(group_sentences and not single_line)
         paragraphs, sentences = self._build_line_groups(boxes, raw_texts, raw_confs, group_sentences=use_grouping)
 
@@ -1249,6 +1237,116 @@ class MayekLensPoC:
 
         stats_html = _render_telemetry_html(stat_items)
         return overlay_img, cards_html, stats_html
+
+    def run_lens_roi_json(self, payload_str: str):
+        """Handle Full-Screen Google Lens cropped ROI requests (`Select text` or `Translate`)."""
+        if not payload_str or not payload_str.strip():
+            return "", _render_live_hud_html("Camera Ready", locked=False, backend=self.translator.backend)
+
+        t0 = time.perf_counter()
+        req_id = ""
+        action = "select"
+        try:
+            req = json.loads(payload_str)
+            req_id = str(req.get("req_id", ""))
+            action = str(req.get("action", "select")).lower()
+            target_lang = str(req.get("lang", "eng_Latn"))
+            orientation_mode = str(req.get("orient", "auto"))
+            group_sentences = bool(req.get("group_sentences", True))
+            filter_noise = bool(req.get("filter_noise", True))
+            b64 = str(req.get("image_b64", ""))
+            if "," in b64:
+                b64 = b64.split(",", 1)[1]
+            img_bytes = base64.b64decode(b64)
+            roi_rgb = np.array(Image.open(io.BytesIO(img_bytes)).convert("RGB"))
+        except Exception as exc:
+            err_json = json.dumps(
+                {"req_id": req_id, "ok": False, "action": action, "message": f"Invalid crop payload: {exc}"}
+            )
+            return err_json, _render_live_hud_html("Scan Error", locked=False, backend=self.translator.backend)
+
+        orient = self.orient_image_and_detect(
+            roi_rgb,
+            orientation_mode=orientation_mode,
+            single_line_mode=False,
+            probe_when_empty=True,
+            fallback_full_image=False,
+        )
+        work_img = orient.image_rgb
+        boxes = orient.boxes
+        if not boxes:
+            # Fallback to treating tight single-line selection box as a single crop
+            h, w = work_img.shape[:2]
+            if w >= 24 and h >= 16:
+                boxes = [(0, 0, w, h)]
+            else:
+                res_json = json.dumps(
+                    {
+                        "req_id": req_id,
+                        "ok": False,
+                        "action": action,
+                        "angle_deg": orient.angle_deg,
+                        "confidence": 0.0,
+                        "latency_ms": (time.perf_counter() - t0) * 1000.0,
+                        "message": "No text detected inside the selected box.",
+                    }
+                )
+                return res_json, _render_live_hud_html("No Text Found", locked=False, backend=self.translator.backend)
+
+        raw_texts, raw_confs, _ = self.recognize_crops(work_img, boxes[:14], mode="ultra")
+        if filter_noise:
+            boxes, raw_texts, raw_confs = filter_meetei_noise_lines(boxes[:14], raw_texts, raw_confs, enabled=True)
+
+        _, sentences = self._build_line_groups(boxes, raw_texts, raw_confs, group_sentences=group_sentences)
+        valid_sentences = [s for s in sentences if _count_meetei_chars(s.text) >= 1 and s.confidence >= 0.40]
+        if not valid_sentences:
+            res_json = json.dumps(
+                {
+                    "req_id": req_id,
+                    "ok": False,
+                    "action": action,
+                    "angle_deg": orient.angle_deg,
+                    "confidence": 0.0,
+                    "latency_ms": (time.perf_counter() - t0) * 1000.0,
+                    "message": "No Meetei Mayek detected in that region. Adjust the corners over the text.",
+                }
+            )
+            return res_json, _render_live_hud_html("No Meetei Mayek Found", locked=False, backend=self.translator.backend)
+
+        show_translation = action == "translate"
+        if show_translation:
+            translations = self.translator.translate([s.text for s in valid_sentences], target_lang=target_lang)
+            for s, tr in zip(valid_sentences, translations):
+                s.translated_text = tr
+
+        mtei_text = "\n".join(s.text for s in valid_sentences if s.text.strip())
+        trans_text = " ".join(s.translated_text for s in valid_sentences if s.translated_text.strip())
+        avg_conf = sum(s.confidence for s in valid_sentences) / max(len(valid_sentences), 1)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+
+        res_json = json.dumps(
+            {
+                "req_id": req_id,
+                "ok": True,
+                "action": action,
+                "mtei": mtei_text,
+                "translation": trans_text,
+                "angle_deg": orient.angle_deg,
+                "confidence": avg_conf,
+                "latency_ms": latency_ms,
+            },
+            ensure_ascii=False,
+        )
+        hud_html = _render_live_hud_html(
+            "Lens Translated" if show_translation else "Lens Text Selected",
+            locked=True,
+            sentences=valid_sentences,
+            latency_ms=latency_ms,
+            backend=self.translator.backend,
+            show_translation=show_translation,
+            angle_deg=orient.angle_deg,
+        )
+        return res_json, hud_html
 
     def run_live_frame(
         self,
@@ -1325,6 +1423,7 @@ class MayekLensPoC:
         # Cap live frame to top 10 lines for snappy responsiveness
         boxes = boxes[:10]
         raw_texts, raw_confs, _ = self.recognize_crops(work_oriented, boxes, mode="fast_ctc")
+        boxes, raw_texts, raw_confs = filter_meetei_noise_lines(boxes, raw_texts, raw_confs, enabled=True)
         paragraphs, sentences = self._build_line_groups(
             boxes,
             raw_texts,
@@ -1529,8 +1628,11 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                             elem_classes=["ml-image-frame"],
                             **img_cam_kwargs,
                         )
-                        snap_btn = gr.Button("Open Phone Camera (Direct Snap)", variant="secondary")
-                        snap_btn.click(fn=None, inputs=[], outputs=[], js=NATIVE_CAMERA_JS)
+                        with gr.Row():
+                            snap_btn = gr.Button("Open Camera", variant="secondary")
+                            crop_btn = gr.Button("Crop Photo", variant="secondary")
+                        snap_btn.click(fn=None, inputs=[], outputs=[], js=NATIVE_CAMERA_WITH_CROP_JS)
+                        crop_btn.click(fn=None, inputs=[], outputs=[], js=OPEN_PHOTO_CROP_JS)
 
                         with gr.Accordion("Settings", open=False, elem_classes=["ml-settings"]):
                             show_trans = gr.Checkbox(
@@ -1557,6 +1659,10 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                                 label="Group multi-line sentences (॥ / ? / ! / gaps)",
                                 value=True,
                             )
+                            filter_noise = gr.Checkbox(
+                                label="Filter non-Meetei UI/background noise",
+                                value=True,
+                            )
                             show_frames = gr.Checkbox(
                                 label="Show subtle AR box borders",
                                 value=True,
@@ -1576,7 +1682,7 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                         )
                         out_stats = gr.HTML()
                         out_cards = gr.HTML(
-                            _render_empty_html("Snap a photo or upload an image (portrait or landscape), then tap Translate In-Place.")
+                            _render_empty_html("Snap or upload a photo, crop the text area if needed, then tap Translate In-Place.")
                         )
 
                 show_trans.change(
@@ -1599,6 +1705,7 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                         orient_mode,
                         group_sents,
                         show_frames,
+                        filter_noise,
                     ],
                     outputs=[out_overlay, out_cards, out_stats],
                 )
@@ -1607,16 +1714,26 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                 live_state = gr.State({})
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=6, min_width=280):
-                        gr.HTML('<div class="ml-eyebrow">Continuous Camera Viewfinder (Stays Open)</div>')
-                        live_cam = gr.Image(
-                            sources=["webcam"],
-                            streaming=True,
-                            type="numpy",
-                            show_label=False,
-                            elem_classes=["ml-image-frame", "ml-live-cam"],
-                            **img_cam_kwargs,
+                        gr.HTML(
+                            '<div class="ml-eyebrow">Google Lens-Style Full-Screen Camera</div>'
+                            '<div class="ml-line-card" style="margin-bottom:10px;">'
+                            '  <div class="ml-trans-text" style="color:var(--ml-ink);">'
+                            '    Open a full-screen camera viewfinder, drag the 4 corners to expand or minimize your selection area, and tap <strong>Select text</strong> or <strong>Translate</strong> without closing the camera.'
+                            '  </div>'
+                            '</div>'
                         )
-                        with gr.Accordion("Live Settings", open=False, elem_classes=["ml-settings"]):
+                        fs_lens_btn = gr.Button("Open Full-Screen Lens Camera", variant="primary", size="lg")
+                        fs_lens_btn.click(fn=None, inputs=[], outputs=[], js=OPEN_FULLSCREEN_LENS_JS)
+
+                        with gr.Accordion("Inline Auto-Scan Viewfinder & Settings", open=False, elem_classes=["ml-settings"]):
+                            live_cam = gr.Image(
+                                sources=["webcam"],
+                                streaming=True,
+                                type="numpy",
+                                show_label=False,
+                                elem_classes=["ml-image-frame", "ml-live-cam"],
+                                **img_cam_kwargs,
+                            )
                             live_show_trans = gr.Checkbox(
                                 label="Show translation (uncheck for instant OCR-only)",
                                 value=True,
@@ -1649,15 +1766,28 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                             )
 
                     with gr.Column(scale=6, min_width=280):
-                        gr.HTML('<div class="ml-eyebrow">Live Recognition Popup</div>')
+                        gr.HTML('<div class="ml-eyebrow">Latest Recognition Result</div>')
                         live_hud = gr.HTML(
-                            _render_live_hud_html("Camera Ready", locked=False, backend=app.translator.backend)
+                            _render_live_hud_html("Lens Ready", locked=False, backend=app.translator.backend)
                         )
                         live_ar_img = gr.Image(
                             show_label=False,
                             visible=False,
                             elem_classes=["ml-image-frame"],
                         )
+
+                # Hidden mounted bridge connecting full-screen Lens JS overlay to MayekLensPoC
+                with gr.Group(elem_classes=["ml-sr-bridge"]):
+                    lens_payload = gr.Textbox(elem_id="ml-lens-payload", interactive=True, show_label=False)
+                    lens_trigger = gr.Button("run", elem_id="ml-lens-trigger")
+                    lens_result = gr.Textbox(elem_id="ml-lens-result", interactive=False, show_label=False)
+
+                lens_trigger.click(
+                    fn=app.run_lens_roi_json,
+                    inputs=[lens_payload],
+                    outputs=[lens_result, live_hud],
+                    show_progress="hidden",
+                )
 
                 live_show_trans.change(
                     fn=lambda on: gr.update(interactive=bool(on)),

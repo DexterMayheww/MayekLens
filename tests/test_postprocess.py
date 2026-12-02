@@ -1,6 +1,6 @@
 """Unit tests for spatial paragraph clustering & Meiteilon sentence segmentation."""
 
-from mayek_ocr.postprocess import group_lines_to_paragraphs_and_sentences
+from mayek_ocr.postprocess import filter_meetei_noise_lines, group_lines_to_paragraphs_and_sentences
 
 
 def test_six_line_two_cheikhei_sentences():
@@ -69,3 +69,33 @@ def test_midline_question_mark_and_cheikhei_splits():
         "ꯃꯃꯜ 3.5 ꯂꯨꯄꯥꯅꯤ॥",
         "ꯑꯃꯁꯨꯡ ꯃꯁꯤ ꯐꯖꯩ!",
     ]
+
+
+def test_filter_meetei_noise_drops_browser_toolbar_hallucinations():
+    """Hallucinated digit/punctuation lines from Chrome bookmarks bar & icons must be filtered out."""
+    boxes = [
+        (10, 5, 180, 28),
+        (200, 5, 420, 28),
+        (600, 35, 800, 75),
+        (20, 120, 760, 175),
+        (20, 195, 780, 250),
+        (20, 270, 140, 325),
+    ]
+    texts = [
+        "91꯴!",
+        "꯸ 6101115)!!",
+        "11101019 -4111.11,1119111)1;-1꯹1611.11:!!!",
+        "ꯑꯩꯈꯣꯏ ꯍꯧꯖꯤꯛ ꯁ꯭ꯀꯨꯜ/ꯀꯣꯂꯦꯖ",
+        "ꯏꯪꯂꯤꯁ ꯂꯣꯟꯒ ꯂꯣꯏꯅꯅ ꯇꯝꯅꯕ ꯍꯣꯠꯅ",
+        "ꯂꯩꯔꯤ॥",
+    ]
+    confs = [0.75, 0.75, 0.75, 0.99, 0.99, 0.98]
+
+    fb, ft, fc = filter_meetei_noise_lines(boxes, texts, confs, enabled=True)
+    assert len(ft) == 3
+    assert ft == [
+        "ꯑꯩꯈꯣꯏ ꯍꯧꯖꯤꯛ ꯁ꯭ꯀꯨꯜ/ꯀꯣꯂꯦꯖ",
+        "ꯏꯪꯂꯤꯁ ꯂꯣꯟꯒ ꯂꯣꯏꯅꯅ ꯇꯝꯅꯕ ꯍꯣꯠꯅ",
+        "ꯂꯩꯔꯤ॥",
+    ]
+    assert len(fb) == 3 and len(fc) == 3

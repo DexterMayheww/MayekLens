@@ -86,6 +86,56 @@ def _union_boxes(boxes: Sequence[Box]) -> Box:
     )
 
 
+def filter_meetei_noise_lines(
+    boxes: Sequence[Box],
+    texts: Sequence[str],
+    confs: Sequence[float],
+    enabled: bool = True,
+) -> Tuple[List[Box], List[str], List[float]]:
+    """Drop non-Meetei UI/background hallucinations (e.g. browser toolbars, icon bars, random digits).
+
+    Preserves genuine Meetei Mayek lines (including short words and mixed numbers like `3.5 ꯂꯨꯄꯥꯅꯤ॥`),
+    and falls back to keeping all lines if every detected line would otherwise be dropped.
+    """
+    b_list, t_list, c_list = list(boxes), list(texts), list(confs)
+    if not enabled or len(b_list) <= 1:
+        return b_list, t_list, c_list
+
+    kept_b: List[Box] = []
+    kept_t: List[str] = []
+    kept_c: List[float] = []
+
+    for box, text, conf in zip(b_list, t_list, c_list):
+        cleaned = (text or "").strip()
+        if not cleaned:
+            continue
+        non_space = [ch for ch in cleaned if not ch.isspace()]
+        if not non_space:
+            continue
+        # Meetei Mayek letters + vowel signs + punctuation (U+ABC0..U+ABEF, excluding digits U+ABF0..U+ABF9)
+        m_letters = sum(1 for ch in non_space if "\uABC0" <= ch <= "\uABEF")
+        letter_ratio = m_letters / len(non_space)
+        digit_punct = sum(
+            1
+            for ch in non_space
+            if ch.isdigit() or ("\uABF0" <= ch <= "\uABF9") or ch in "!@#$%^&*()-_=+[]{};:'\",.<>/?\\|`~"
+        )
+        noise_ratio = digit_punct / len(non_space)
+
+        is_valid = (
+            (m_letters >= 2 and letter_ratio >= 0.30 and (conf >= 0.60 or letter_ratio >= 0.55))
+            or (m_letters >= 1 and conf >= 0.88 and noise_ratio < 0.55)
+        )
+        if is_valid:
+            kept_b.append(box)
+            kept_t.append(cleaned)
+            kept_c.append(conf)
+
+    if not kept_b:
+        return b_list, t_list, c_list
+    return kept_b, kept_t, kept_c
+
+
 def merge_same_row_lines(lines: Sequence[OCRLine]) -> List[OCRLine]:
     """Merge horizontal CRAFT fragments that belong to the same visual line."""
     valid = [ln for ln in lines if ln.text.strip()]
