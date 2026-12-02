@@ -70,11 +70,35 @@ DEFAULT_FONT_URLS: Dict[str, str] = {
 }
 
 EEYEK_ZIP_URL = "https://github.com/silnrsi/font-eeyek/releases/download/v2.000/Eeyek-2.000.zip"
+HLEYEK_ZIP_URLS: Tuple[str, ...] = (
+    "https://e-pao.net/eyek/Fonts/HLeyekFont.zip",
+    "http://eyek.e-pao.net/Fonts/HLeyekFont.zip",
+)
 SYSTEM_EEYEK_CANDIDATES: Tuple[str, ...] = (
     "/usr/share/fonts/truetype/eeyek/Eeyek-Regular.ttf",
     "/usr/share/fonts/truetype/eeyek/Eeyek.ttf",
     "/usr/share/fonts/truetype/eeyek/eeyek.ttf",
 )
+
+# Audited 56-char SIL Keyman `meitei_legacy` / Hueiyen Lanpao (RATHA99 / RATHA / rathayek) keymap.
+# Note: `=` holds U+ABE2 (I Lonsum, `]` is empty tofu in all 3 TTFs), and ASCII 0-9/!/. map to
+# Meetei digits/Cheikhei/Lum inside these TTFs so raw ASCII 0-9/!/. are blocked from passthrough.
+RATHA99_UNICODE_TO_LEGACY: Dict[str, str] = {
+    "\uabc0": "s", "\uabc1": "K", "\uabc2": "m", "\uabc3": "a", "\uabc4": "w",
+    "\uabc5": "e", "\uabc6": "v", "\uabc7": "f", "\uabc8": "S", "\uabc9": "Z",
+    "\uabca": "F", "\uabcb": "_", "\uabcc": "\\", "\uabcd": "o", "\uabce": "B",
+    "\uabcf": "T", "\uabd0": "W", "\uabd1": "[", "\uabd2": "x", "\uabd3": "C",
+    "\uabd4": "j", "\uabd5": "q", "\uabd6": "c", "\uabd7": "r", "\uabd8": "X",
+    "\uabd9": "R", "\uabda": "z",
+    "\uabdb": "d", "\uabdc": "M", "\uabdd": "A", "\uabde": "N", "\uabdf": "E",
+    "\uabe0": "G", "\uabe1": "i", "\uabe2": "=",
+    "\uabe3": "O", "\uabe4": "g", "\uabe5": "k", "\uabe6": "l", "\uabe7": "y",
+    "\uabe8": "b", "\uabe9": "p", "\uabea": "I",
+    "\uabeb": "!", "\uabec": ".", "\uabed": "D",
+    "\uabf0": "0", "\uabf1": "1", "\uabf2": "2", "\uabf3": "3", "\uabf4": "4",
+    "\uabf5": "5", "\uabf6": "6", "\uabf7": "7", "\uabf8": "8", "\uabf9": "9",
+}
+RATHA99_FORBIDDEN_PASSTHROUGH: Tuple[str, ...] = tuple("0123456789!.")
 
 DOMAIN_CLEAN = 0
 DOMAIN_TEXTBOOK = 1
@@ -128,6 +152,7 @@ class LegacyKeymap:
 
     unicode_to_legacy: Dict[str, str]
     pre_base_marks: Tuple[str, ...] = ()
+    forbidden_passthrough: Tuple[str, ...] = ()
 
     @classmethod
     def from_json(cls, path: Path) -> "LegacyKeymap":
@@ -136,13 +161,15 @@ class LegacyKeymap:
         if not isinstance(mapping, dict):
             raise ValueError(f"Invalid keymap JSON in {path}")
         pre_marks = tuple(raw.get("pre_base_marks", ())) if isinstance(raw, dict) else ()
+        forbidden = tuple(raw.get("forbidden_passthrough", ())) if isinstance(raw, dict) else ()
         return cls(
             unicode_to_legacy={str(k): str(v) for k, v in mapping.items()},
             pre_base_marks=pre_marks,
+            forbidden_passthrough=forbidden,
         )
 
     def translate(self, text: str) -> Optional[str]:
-        """Return legacy-encoded string, or None if any native Meetei char lacks a mapping."""
+        """Return legacy-encoded string, or None if any char cannot be rendered accurately."""
         if not text:
             return ""
         # Reorder visual pre-base vowel marks before their base consonant if requested by legacy font
@@ -161,6 +188,7 @@ class LegacyKeymap:
         else:
             seq = text
 
+        forbidden_set = set(self.forbidden_passthrough)
         max_key_len = max((len(k) for k in self.unicode_to_legacy), default=1)
         out: List[str] = []
         i = 0
@@ -177,8 +205,8 @@ class LegacyKeymap:
             if matched:
                 continue
             ch = seq[i]
-            if ch in NATIVE_56_SET:
-                # Never silently render unmapped Meetei Mayek codepoints as tofu
+            if ch in NATIVE_56_SET or ch in forbidden_set:
+                # Never silently render unmapped Meetei codepoints as tofu or wrong ASCII digits/punct
                 return None
             out.append(ch)
             i += 1
@@ -194,23 +222,36 @@ class FontSpec:
 
 def infer_font_family(font_path: Path) -> str:
     stem = font_path.stem
-    if stem.lower().startswith("notosansmeeteimayek"):
+    low = stem.lower()
+    if low.startswith("notosansmeeteimayek"):
         return "NotoSansMeeteiMayek"
-    if stem.lower().startswith("eeyek"):
+    if low.startswith("eeyek"):
         return "Eeyek"
+    if low == "rathayek":
+        return "Rathayek_MV"
+    if low.startswith("ratha"):
+        return "RATHA_Newspaper"
     # Group weight variants like MyFont-Regular / MyFont-Bold under one family
     return stem.split("-")[0]
 
 
 def build_font_specs(font_paths: Sequence[Path]) -> List[FontSpec]:
-    """Wrap raw font paths into FontSpecs, auto-loading sibling `<stem>.keymap.json` if present."""
+    """Wrap raw font paths into FontSpecs, loading `<stem>.keymap.json` or built-in Ratha99 keymap."""
+    builtin_ratha = LegacyKeymap(
+        unicode_to_legacy=RATHA99_UNICODE_TO_LEGACY,
+        forbidden_passthrough=RATHA99_FORBIDDEN_PASSTHROUGH,
+    )
     specs: List[FontSpec] = []
     for fp in font_paths:
         km_path = fp.with_suffix(".keymap.json")
         if not km_path.exists():
-            alt_km = fp.parent / f"{fp.stem}.keymap.json"
-            km_path = alt_km
-        keymap = LegacyKeymap.from_json(km_path) if km_path.exists() else None
+            km_path = fp.parent / f"{fp.stem}.keymap.json"
+        if km_path.exists():
+            keymap: Optional[LegacyKeymap] = LegacyKeymap.from_json(km_path)
+        elif fp.stem.lower().startswith("ratha"):
+            keymap = builtin_ratha
+        else:
+            keymap = None
         specs.append(FontSpec(path=fp, family=infer_font_family(fp), keymap=keymap))
     return specs
 
@@ -251,6 +292,47 @@ def _ensure_eeyek_font(fonts_dir: Path) -> Optional[Path]:
     return None
 
 
+def _ensure_hleyek_fonts(fonts_dir: Path) -> List[Path]:
+    """Ensure Hueiyen Lanpao & MV/Signboard fonts (RATHA99.TTF, RATHA.TTF, rathayek.TTF) are present."""
+    expected = ["RATHA99.TTF", "RATHA.TTF", "rathayek.TTF"]
+    found = [fonts_dir / n for n in expected if (fonts_dir / n).exists() and (fonts_dir / n).stat().st_size > 10_000]
+    if len(found) == len(expected):
+        return found
+
+    # Also check bundled repo `fonts/` folder first before downloading
+    repo_fonts = Path(__file__).resolve().parents[3] / "fonts"
+    if repo_fonts.exists():
+        copied: List[Path] = []
+        for n in expected:
+            src = repo_fonts / n
+            if src.exists() and src.stat().st_size > 10_000:
+                dst = fonts_dir / n
+                if not dst.exists():
+                    dst.write_bytes(src.read_bytes())
+                copied.append(dst)
+        if len(copied) == len(expected):
+            return copied
+
+    zip_path = fonts_dir / "HLeyekFont.zip"
+    for url in HLEYEK_ZIP_URLS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                zip_path.write_bytes(r.read())
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for member in zf.namelist():
+                    mname = Path(member).name
+                    if mname.lower().endswith((".ttf", ".otf")):
+                        (fonts_dir / mname).write_bytes(zf.read(member))
+            zip_path.unlink(missing_ok=True)
+            break
+        except Exception as exc:
+            print(f"[synth_printed] Warning: failed downloading HLeyekFont.zip from {url} -> {exc}")
+            zip_path.unlink(missing_ok=True)
+
+    return [fonts_dir / n for n in expected if (fonts_dir / n).exists() and (fonts_dir / n).stat().st_size > 10_000]
+
+
 def ensure_fonts(fonts_dir: Path, extra_fonts_dir: Optional[Path] = None) -> List[Path]:
     fonts_dir.mkdir(parents=True, exist_ok=True)
     font_paths: List[Path] = []
@@ -269,10 +351,17 @@ def ensure_fonts(fonts_dir: Path, extra_fonts_dir: Optional[Path] = None) -> Lis
     if eeyek is not None and eeyek not in font_paths:
         font_paths.append(eeyek)
 
+    for hl_fp in _ensure_hleyek_fonts(fonts_dir):
+        if hl_fp not in font_paths:
+            font_paths.append(hl_fp)
+
     if extra_fonts_dir is not None and extra_fonts_dir.exists():
-        for ext in ("*.ttf", "*.otf"):
+        for ext in ("*.ttf", "*.TTF", "*.otf", "*.OTF"):
             for fp in sorted(extra_fonts_dir.glob(ext)):
-                if fp not in font_paths:
+                if fp not in font_paths and fp.name.lower() not in {p.name.lower() for p in font_paths}:
+                    # Skip EPAOMAYEK.TTF automatically unless a sibling .keymap.json is supplied
+                    if fp.stem.lower() == "epaomayek" and not (fp.parent / f"{fp.stem}.keymap.json").exists():
+                        continue
                     font_paths.append(fp)
     return font_paths
 

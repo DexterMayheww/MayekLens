@@ -14,7 +14,7 @@ BUNDLED_NOTO = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "NotoS
 
 def test_legacy_keymap_translation_and_prebase_reorder():
     pytest.importorskip("cv2")
-    from mayek_ocr.data.synth_printed import LegacyKeymap
+    from mayek_ocr.data.synth_printed import LegacyKeymap, RATHA99_FORBIDDEN_PASSTHROUGH, RATHA99_UNICODE_TO_LEGACY
 
     km = LegacyKeymap(
         unicode_to_legacy={
@@ -31,13 +31,20 @@ def test_legacy_keymap_translation_and_prebase_reorder():
     # Any unmapped native Meetei char returns None (never silently renders tofu)
     assert km.translate("ꯃꯤ ꯂ") is None
 
+    # Audited Ratha99 keymap: maps all 56 native chars (including U+ABE2 -> '=') & blocks raw ASCII 0-9
+    ratha = LegacyKeymap(RATHA99_UNICODE_TO_LEGACY, forbidden_passthrough=RATHA99_FORBIDDEN_PASSTHROUGH)
+    assert ratha.translate("ꯉꯥꯏꯖꯒꯦ ꯅꯪꯇꯕꯨ ꯲꯰꯲꯶ ꯢ") == "ZkTcxl eIfqb 2026 ="
+    assert ratha.translate("ꯃꯤꯇꯩ 2026") is None
+
 
 def test_balanced_family_sampling_prevents_noto_dominance():
     pytest.importorskip("cv2")
     from mayek_ocr.data.synth_printed import FontSpec, infer_font_family, sample_balanced_font
 
     assert infer_font_family(Path("NotoSansMeeteiMayek-Black.ttf")) == "NotoSansMeeteiMayek"
-    assert infer_font_family(Path("Eeyek.ttf")) == "Eeyek"
+    assert infer_font_family(Path("Eeyek-Regular.ttf")) == "Eeyek"
+    assert infer_font_family(Path("RATHA99.TTF")) == "RATHA_Newspaper"
+    assert infer_font_family(Path("rathayek.TTF")) == "Rathayek_MV"
 
     specs = [FontSpec(Path(f"NotoSansMeeteiMayek-{w}.ttf"), "NotoSansMeeteiMayek") for w in range(8)]
     specs.append(FontSpec(Path("Eeyek.ttf"), "Eeyek"))
