@@ -71,6 +71,7 @@ DEFAULT_FONT_URLS: Dict[str, str] = {
 
 EEYEK_ZIP_URL = "https://github.com/silnrsi/font-eeyek/releases/download/v2.000/Eeyek-2.000.zip"
 SYSTEM_EEYEK_CANDIDATES: Tuple[str, ...] = (
+    "/usr/share/fonts/truetype/eeyek/Eeyek-Regular.ttf",
     "/usr/share/fonts/truetype/eeyek/Eeyek.ttf",
     "/usr/share/fonts/truetype/eeyek/eeyek.ttf",
 )
@@ -224,20 +225,21 @@ def sample_balanced_font(font_specs: Sequence[FontSpec], rng: random.Random) -> 
 
 
 def _ensure_eeyek_font(fonts_dir: Path) -> Optional[Path]:
-    target = fonts_dir / "Eeyek.ttf"
+    target = fonts_dir / "Eeyek-Regular.ttf"
     if target.exists() and target.stat().st_size > 10_000:
         return target
     for sys_cand in SYSTEM_EEYEK_CANDIDATES:
         p = Path(sys_cand)
         if p.exists() and p.stat().st_size > 10_000:
             return p
-    # Download official SIL Eeyek v2.000 release archive and extract Eeyek.ttf
+    # Download official SIL Eeyek v2.000 release archive and extract Eeyek-Regular.ttf
     zip_path = fonts_dir / "Eeyek-2.000.zip"
     try:
         urllib.request.urlretrieve(EEYEK_ZIP_URL, str(zip_path))
         with zipfile.ZipFile(zip_path, "r") as zf:
             for member in zf.namelist():
-                if member.lower().endswith("eeyek.ttf"):
+                name_l = Path(member).name.lower()
+                if "eeyek" in name_l and name_l.endswith(".ttf"):
                     target.write_bytes(zf.read(member))
                     break
         zip_path.unlink(missing_ok=True)
