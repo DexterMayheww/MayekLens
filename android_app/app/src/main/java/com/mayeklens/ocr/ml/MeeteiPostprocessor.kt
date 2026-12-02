@@ -9,6 +9,7 @@ data class TextBox(
     val y0: Int,
     val x1: Int,
     val y1: Int,
+    val columnId: Int = 0,
 ) {
     val width: Int get() = max(1, x1 - x0)
     val height: Int get() = max(1, y1 - y0)
@@ -74,11 +75,12 @@ object MeeteiPostprocessor {
         return if (kept.isEmpty()) lines else kept
     }
 
-    private fun unionBoxes(boxes: List<TextBox>): TextBox = TextBox(
+    private fun unionBoxes(boxes: List<TextBox>, columnId: Int = 0): TextBox = TextBox(
         x0 = boxes.minOf { it.x0 },
         y0 = boxes.minOf { it.y0 },
         x1 = boxes.maxOf { it.x1 },
         y1 = boxes.maxOf { it.y1 },
+        columnId = columnId,
     )
 
     private fun medianFloat(values: List<Float>): Float {
@@ -92,46 +94,52 @@ object MeeteiPostprocessor {
         val valid = lines.filter { it.text.isNotBlank() }
         if (valid.size <= 1) return valid
 
-        val ordered = valid.sortedWith(compareBy<OcrLine> { it.box.yCenter }.thenBy { it.box.x0 })
-        val rows = ArrayList<MutableList<OcrLine>>()
-        for (ln in ordered) {
-            var placed = false
-            for (row in rows) {
-                val refY = row.map { it.box.yCenter }.average().toFloat()
-                val refH = medianFloat(row.map { it.box.height.toFloat() })
-                if (abs(ln.box.yCenter - refY) <= 0.48f * min(refH, ln.box.height.toFloat())) {
-                    row.add(ln)
-                    placed = true
-                    break
-                }
-            }
-            if (!placed) rows.add(mutableListOf(ln))
-        }
+        // Preserve column reading order: Top Banners (-1) -> Body Columns (0..K-1) -> Bottom Footers (>=100)
+        val byCol = valid.groupBy { it.box.columnId }
+        val merged = ArrayList<OcrLine>(valid.size)
 
-        val merged = ArrayList<OcrLine>(rows.size)
-        val sortedRows = rows.sortedBy { r -> r.map { it.box.yCenter }.average() }
-        for (row in sortedRows) {
-            row.sortBy { it.box.x0 }
-            var cur = row[0]
-            for (i in 1 until row.size) {
-                val nxt = row[i]
-                val gapX = nxt.box.x0 - cur.box.x1
-                val refH = min(cur.box.height, nxt.box.height)
-                if (gapX <= 2.6f * refH) {
-                    val w1 = max(cur.text.length, 1)
-                    val w2 = max(nxt.text.length, 1)
-                    val combConf = (cur.confidence * w1 + nxt.confidence * w2) / (w1 + w2)
-                    cur = OcrLine(
-                        box = unionBoxes(listOf(cur.box, nxt.box)),
-                        text = "${cur.text.trim()} ${nxt.text.trim()}",
-                        confidence = combConf,
-                    )
-                } else {
-                    merged.add(cur)
-                    cur = nxt
+        for (colId in byCol.keys.sorted()) {
+            val colLines = byCol[colId].orEmpty()
+            val ordered = colLines.sortedWith(compareBy<OcrLine> { it.box.yCenter }.thenBy { it.box.x0 })
+            val rows = ArrayList<MutableList<OcrLine>>()
+            for (ln in ordered) {
+                var placed = false
+                for (row in rows) {
+                    val refY = row.map { it.box.yCenter }.average().toFloat()
+                    val refH = medianFloat(row.map { it.box.height.toFloat() })
+                    if (abs(ln.box.yCenter - refY) <= 0.48f * min(refH, ln.box.height.toFloat())) {
+                        row.add(ln)
+                        placed = true
+                        break
+                    }
                 }
+                if (!placed) rows.add(mutableListOf(ln))
             }
-            merged.add(cur)
+
+            val sortedRows = rows.sortedBy { r -> r.map { it.box.yCenter }.average() }
+            for (row in sortedRows) {
+                row.sortBy { it.box.x0 }
+                var cur = row[0]
+                for (i in 1 until row.size) {
+                    val nxt = row[i]
+                    val gapX = nxt.box.x0 - cur.box.x1
+                    val refH = min(cur.box.height, nxt.box.height)
+                    if (gapX <= 2.6f * refH) {
+                        val w1 = max(cur.text.length, 1)
+                        val w2 = max(nxt.text.length, 1)
+                        val combConf = (cur.confidence * w1 + nxt.confidence * w2) / (w1 + w2)
+                        cur = OcrLine(
+                            box = unionBoxes(listOf(cur.box, nxt.box), columnId = colId),
+                            text = "${cur.text.trim()} ${nxt.text.trim()}",
+                            confidence = combConf,
+                        )
+                    } else {
+                        merged.add(cur)
+                        cur = nxt
+                    }
+                }
+                merged.add(cur)
+            }
         }
         return merged
     }
@@ -148,6 +156,7 @@ object MeeteiPostprocessor {
 
         val hMed = medianFloat(ordered.map { it.box.height.toFloat() })
         val posGaps = (1 until ordered.size)
+            .filter { ordered[it].box.columnId == ordered[it - 1].box.columnId }
             .map { ordered[it].box.y0 - ordered[it - 1].box.y1 }
             .filter { it >= -0.25f * hMed }
             .sorted()
@@ -165,14 +174,29 @@ object MeeteiPostprocessor {
             val ln = ordered[i]
             val curPara = paragraphs.last()
             val prev = curPara.last()
+
+            if (ln.box.columnId != prev.box.columnId) {
+                val isZoneBanner =
+                    prev.box.columnId < 0 || ln.box.columnId < 0 ||
+                    prev.box.columnId >= 100 || ln.box.columnId >= 100
+                val prevTerminated = endsWithTermRe.containsMatchIn(prev.text)
+                if (isZoneBanner || prevTerminated) {
+                    paragraphs.add(mutableListOf(ln))
+                } else {
+                    curPara.add(ln)
+                }
+                continue
+            }
+
             val gapY = (ln.box.y0 - prev.box.y1).toFloat()
             val hRatio = max(prev.box.height, ln.box.height).toFloat() / max(1, min(prev.box.height, ln.box.height))
             val hOv = horizontalOverlapRatio(prev.box, ln.box)
 
-            val paraX0 = curPara.minOf { it.box.x0 }
-            val paraX1 = curPara.maxOf { it.box.x1 }
+            val sameColPara = curPara.filter { it.box.columnId == ln.box.columnId }
+            val paraX0 = if (sameColPara.isNotEmpty()) sameColPara.minOf { it.box.x0 } else prev.box.x0
+            val paraX1 = if (sameColPara.isNotEmpty()) sameColPara.maxOf { it.box.x1 } else prev.box.x1
             val paraW = max(1, paraX1 - paraX0)
-            val prevEndedShort = curPara.size >= 2 &&
+            val prevEndedShort = sameColPara.size >= 2 &&
                 (prev.box.x1 < paraX1 - 0.32f * paraW) &&
                 endsWithTermRe.containsMatchIn(prev.text)
 

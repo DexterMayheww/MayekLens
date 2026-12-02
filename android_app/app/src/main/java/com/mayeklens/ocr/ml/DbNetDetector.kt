@@ -55,9 +55,11 @@ class DbNetDetector(
         resized.getPixels(pixels, 0, dstW, 0, 0, dstW, dstH)
         if (resized !== bitmap) resized.recycle()
 
-        // RapidOCR / PaddleOCR DBNet expects BGR channel order normalized with ImageNet mean/std
+        // RapidOCR / PaddleOCR DBNet expects BGR channel order normalized with ImageNet mean/std.
+        // Simultaneously capture grayscale luminance for zero-cost pixel vertical-gutter detection.
         val planeSize = dstW * dstH
         val floatData = FloatArray(3 * planeSize)
+        val grayDst = FloatArray(planeSize)
         val mean0 = 0.485f
         val mean1 = 0.456f
         val mean2 = 0.406f
@@ -67,9 +69,13 @@ class DbNetDetector(
 
         for (i in 0 until planeSize) {
             val px = pixels[i]
-            val r = ((px ushr 16) and 0xFF) / 255f
-            val g = ((px ushr 8) and 0xFF) / 255f
-            val b = (px and 0xFF) / 255f
+            val ri = (px ushr 16) and 0xFF
+            val gi = (px ushr 8) and 0xFF
+            val bi = px and 0xFF
+            grayDst[i] = 0.299f * ri + 0.587f * gi + 0.114f * bi
+            val r = ri / 255f
+            val g = gi / 255f
+            val b = bi / 255f
             floatData[i] = (b - mean0) * invStd0
             floatData[planeSize + i] = (g - mean1) * invStd1
             floatData[2 * planeSize + i] = (r - mean2) * invStd2
@@ -97,8 +103,15 @@ class DbNetDetector(
             }
         }
 
-        val rawBoxes = extractBoxesFromProbMap(
+        val grayMap = if (mapW == dstW && mapH == dstH) {
+            grayDst
+        } else {
+            resampleGrayNearest(grayDst, dstW, dstH, mapW, mapH)
+        }
+
+        val (rawBoxes, guttersOrig) = extractBoxesFromProbMap(
             probMap = probMap,
+            grayMap = grayMap,
             mapW = mapW,
             mapH = mapH,
             origW = origW,
@@ -111,19 +124,19 @@ class DbNetDetector(
         if (rawBoxes.isEmpty() && origW >= 24 && origH >= 16) {
             return listOf(TextBox(0, 0, origW, origH))
         }
-        val merged = mergeBoxesIntoLines(rawBoxes)
-        return applyMeeteiHeadroom(merged, origW, origH)
+        return segmentColumnsAndMergeLines(rawBoxes, origW, origH, guttersOrig)
     }
 
     private fun extractBoxesFromProbMap(
         probMap: FloatArray,
+        grayMap: FloatArray,
         mapW: Int,
         mapH: Int,
         origW: Int,
         origH: Int,
         probThresh: Float,
         boxThresh: Float,
-    ): List<TextBox> {
+    ): Pair<List<TextBox>, List<Pair<Int, Int>>> {
         val total = mapW * mapH
         // 2x2 morphological dilation matching RapidOCR `use_dilation=True` (bridges 1px char gaps)
         val fg = BooleanArray(total)
@@ -140,12 +153,23 @@ class DbNetDetector(
             }
         }
 
+        val sx = origW.toFloat() / mapW
+        val sy = origH.toFloat() / mapH
+
+        // Phase 2.2: Pixel-based vertical gutter detection & row-aware carving BEFORE BFS so multi-column
+        // newspapers never merge across column gutters while full-width headlines stay intact!
+        val ink = computeLocalInkMap(grayMap, mapW, mapH)
+        val guttersMap = detectVerticalGutters(ink, fg, mapW, mapH)
+        val guttersOrig = if (guttersMap.isNotEmpty()) {
+            carveGuttersInFg(fg, ink, guttersMap, mapW, mapH)
+            guttersMap.map { (g0, g1) -> (g0 * sx).roundToInt() to (g1 * sx).roundToInt() }
+        } else {
+            emptyList()
+        }
+
         val visited = BooleanArray(total)
         val queue = IntArray(total)
         val boxes = ArrayList<TextBox>()
-
-        val sx = origW.toFloat() / mapW
-        val sy = origH.toFloat() / mapH
 
         for (y in 0 until mapH) {
             val rowOff = y * mapW
@@ -226,7 +250,7 @@ class DbNetDetector(
                 }
             }
         }
-        return boxes
+        return boxes to guttersOrig
     }
 
     fun close() {
@@ -340,11 +364,18 @@ class DbNetDetector(
         }
 
         /**
-         * Apply generous Meetei Mayek diacritic headroom (`Nung` ꯪ + `Apun` ꯭) while preventing
-         * vertical padding from bleeding into tightly stacked adjacent lines.
+         * Apply generous Meetei Mayek diacritic headroom (`Nung` ꯪ + `Unap` ꯨ + `Apun` ꯭) while preventing
+         * vertical padding from bleeding into tightly stacked adjacent lines (zero core clipping).
          */
-        fun applyMeeteiHeadroom(boxes: List<TextBox>, origW: Int, origH: Int): List<TextBox> {
+        fun applyMeeteiHeadroom(
+            boxes: List<TextBox>,
+            origW: Int,
+            origH: Int,
+            colBounds: Pair<Int, Int>? = null,
+        ): List<TextBox> {
             if (boxes.isEmpty()) return emptyList()
+            val minXBound = colBounds?.first ?: 0
+            val maxXBound = colBounds?.second ?: origW
             val x0s = IntArray(boxes.size)
             val y0s = IntArray(boxes.size)
             val x1s = IntArray(boxes.size)
@@ -353,12 +384,12 @@ class DbNetDetector(
             for (i in boxes.indices) {
                 val b = boxes[i]
                 val lineH = max(1, b.height)
-                val padTop = max(7, (lineH * 0.25f).toInt())
-                val padBot = max(6, (lineH * 0.22f).toInt())
-                val padSide = max(6, (lineH * 0.18f).toInt())
-                x0s[i] = max(0, b.x0 - padSide)
+                val padTop = max(7, (lineH * 0.24f).toInt())
+                val padBot = max(7, (lineH * 0.28f).toInt())
+                val padSide = max(6, (lineH * 0.16f).toInt())
+                x0s[i] = max(minXBound, b.x0 - padSide)
                 y0s[i] = max(0, b.y0 - padTop)
-                x1s[i] = min(origW, b.x1 + padSide)
+                x1s[i] = min(maxXBound, b.x1 + padSide)
                 y1s[i] = min(origH, b.y1 + padBot)
             }
 
@@ -377,10 +408,16 @@ class DbNetDetector(
                     } else {
                         upperIdx = j; lowerIdx = i; upperRaw = b; lowerRaw = a
                     }
+                    if (lowerRaw.yCenter <= upperRaw.yCenter + 0.45f * min(upperRaw.height, lowerRaw.height)) continue
                     if (lowerRaw.y0 >= upperRaw.y1) {
-                        val midY = (upperRaw.y1 + lowerRaw.y0) / 2
+                        val midY = (upperRaw.y1 * 0.45f + lowerRaw.y0 * 0.55f).roundToInt()
                         y1s[upperIdx] = max(upperRaw.y1, min(y1s[upperIdx], midY + 2))
                         y0s[lowerIdx] = min(lowerRaw.y0, max(y0s[lowerIdx], midY - 2))
+                    } else {
+                        val uCap = min(origH, upperRaw.y1 + max(4, (upperRaw.height * 0.12f).toInt()))
+                        val lCap = max(0, lowerRaw.y0 - max(4, (lowerRaw.height * 0.08f).toInt()))
+                        y1s[upperIdx] = min(y1s[upperIdx], uCap)
+                        y0s[lowerIdx] = max(y0s[lowerIdx], lCap)
                     }
                 }
             }
@@ -388,10 +425,325 @@ class DbNetDetector(
             val out = ArrayList<TextBox>(boxes.size)
             for (i in boxes.indices) {
                 if (x1s[i] - x0s[i] >= 10 && y1s[i] - y0s[i] >= 10) {
-                    out.add(TextBox(x0s[i], y0s[i], x1s[i], y1s[i]))
+                    out.add(TextBox(x0s[i], y0s[i], x1s[i], y1s[i], columnId = boxes[i].columnId))
                 }
             }
             return out
+        }
+
+        private fun resampleGrayNearest(src: FloatArray, srcW: Int, srcH: Int, dstW: Int, dstH: Int): FloatArray {
+            val out = FloatArray(dstW * dstH)
+            val sx = srcW.toFloat() / dstW
+            val sy = srcH.toFloat() / dstH
+            for (y in 0 until dstH) {
+                val srcRow = min(srcH - 1, (y * sy).toInt()) * srcW
+                val dstRow = y * dstW
+                for (x in 0 until dstW) {
+                    out[dstRow + x] = src[srcRow + min(srcW - 1, (x * sx).toInt())]
+                }
+            }
+            return out
+        }
+
+        /**
+         * Pure-Kotlin O(W*H) 2D integral-image box-mean background subtraction (zero OpenCV).
+         * Detects ink pixels equally on light newsprint and dark-mode UI.
+         */
+        fun computeLocalInkMap(gray: FloatArray, w: Int, h: Int): BooleanArray {
+            val total = w * h
+            val ink = BooleanArray(total)
+            if (w < 8 || h < 8) return ink
+
+            val radius = max(10, (min(w, h) * 0.045f).roundToInt())
+            val stride = w + 1
+            val integ = DoubleArray((h + 1) * stride)
+            for (y in 0 until h) {
+                var rowSum = 0.0
+                val srcRow = y * w
+                val curRow = (y + 1) * stride
+                val prevRow = y * stride
+                for (x in 0 until w) {
+                    rowSum += gray[srcRow + x].toDouble()
+                    integ[curRow + x + 1] = integ[prevRow + x + 1] + rowSum
+                }
+            }
+
+            val diff = FloatArray(total)
+            val sampleCap = ((h + 1) / 2) * ((w + 1) / 2)
+            val samples = FloatArray(sampleCap)
+            var sCount = 0
+
+            for (y in 0 until h) {
+                val y0 = max(0, y - radius)
+                val y1 = min(h, y + radius + 1)
+                val dy = y1 - y0
+                val r0 = y0 * stride
+                val r1 = y1 * stride
+                val rowOff = y * w
+                val sampleRow = (y and 1) == 0
+                for (x in 0 until w) {
+                    val x0 = max(0, x - radius)
+                    val x1 = min(w, x + radius + 1)
+                    val area = (dy * (x1 - x0)).toDouble()
+                    val sum = integ[r1 + x1] - integ[r0 + x1] - integ[r1 + x0] + integ[r0 + x0]
+                    val d = abs(gray[rowOff + x] - (sum / max(1.0, area)).toFloat())
+                    diff[rowOff + x] = d
+                    if (sampleRow && (x and 1) == 0 && sCount < sampleCap) {
+                        samples[sCount++] = d
+                    }
+                }
+            }
+
+            if (sCount == 0) return ink
+            samples.sort(0, sCount)
+            val p95 = samples[((sCount - 1) * 95) / 100]
+            val thresh = max(20f, min(42f, p95 * 0.32f))
+            for (i in 0 until total) {
+                ink[i] = diff[i] >= thresh
+            }
+            return ink
+        }
+
+        /**
+         * Detect pure-background vertical column gutters in multi-column newspaper layouts.
+         * Returns list of `(gx0, gx1)` intervals in map coordinates (empty for 1-column layouts).
+         */
+        fun detectVerticalGutters(
+            ink: BooleanArray,
+            fgMask: BooleanArray?,
+            mapW: Int,
+            mapH: Int,
+        ): List<Pair<Int, Int>> {
+            if (mapH < 32 || mapW < 64) return emptyList()
+
+            var y0All = 0
+            var y1All = mapH
+            if (fgMask != null) {
+                var firstY = -1
+                var lastY = -1
+                var activeRows = 0
+                for (y in 0 until mapH) {
+                    val rowOff = y * mapW
+                    var any = false
+                    for (x in 0 until mapW) {
+                        if (fgMask[rowOff + x]) {
+                            any = true
+                            break
+                        }
+                    }
+                    if (any) {
+                        if (firstY == -1) firstY = y
+                        lastY = y
+                        activeRows++
+                    }
+                }
+                if (activeRows < 20 || firstY == -1) return emptyList()
+                y0All = firstY
+                y1All = lastY + 1
+            }
+
+            val spanY = y1All - y0All
+            if (spanY < 30) return emptyList()
+
+            fun findInBand(by0: Int, by1: Int): List<Pair<Int, Int>> {
+                val bh = by1 - by0
+                if (bh < 30) return emptyList()
+                val colD = FloatArray(mapW)
+                for (y in by0 until by1) {
+                    val rowOff = y * mapW
+                    for (x in 0 until mapW) {
+                        if (ink[rowOff + x]) colD[x] += 1f
+                    }
+                }
+                val invBh = 1f / bh
+                var cx0 = -1
+                var cx1 = -1
+                var activeCols = 0
+                for (x in 0 until mapW) {
+                    colD[x] *= invBh
+                    if (colD[x] > 0.03f) {
+                        if (cx0 == -1) cx0 = x
+                        cx1 = x
+                        activeCols++
+                    }
+                }
+                if (activeCols < 30 || cx0 == -1) return emptyList()
+                val cspan = cx1 - cx0
+                if (cspan < 40) return emptyList()
+
+                val minGw = max(5, (cspan * 0.010f).roundToInt())
+                val sx0 = cx0 + (0.14f * cspan).toInt()
+                val sx1 = cx1 - (0.14f * cspan).toInt()
+
+                val valleys = ArrayList<Pair<Int, Int>>()
+                var inV = false
+                var vs = 0
+                for (x in sx0 until sx1) {
+                    if (colD[x] <= 0.018f) {
+                        if (!inV) {
+                            inV = true
+                            vs = x
+                        }
+                    } else if (inV) {
+                        inV = false
+                        if (x - vs >= minGw) valleys.add(vs to x)
+                    }
+                }
+                if (inV && sx1 - vs >= minGw) valleys.add(vs to sx1)
+
+                fun meanDensity(xStart: Int, xEnd: Int): Float {
+                    if (xEnd <= xStart) return 0f
+                    var s = 0f
+                    for (x in xStart until xEnd) s += colD[x]
+                    return s / (xEnd - xStart)
+                }
+
+                val res = ArrayList<Pair<Int, Int>>()
+                var prevX = cx0
+                for ((vx0, vx1) in valleys) {
+                    if ((vx0 - prevX) >= 0.16f * cspan && meanDensity(prevX, vx0) > 0.035f) {
+                        res.add(vx0 to vx1)
+                        prevX = vx1
+                    }
+                }
+                if (res.isNotEmpty()) {
+                    val lastEnd = res.last().second
+                    if ((cx1 - lastEnd) < 0.16f * cspan || meanDensity(lastEnd, cx1) <= 0.035f) {
+                        res.removeAt(res.lastIndex)
+                    }
+                }
+                return res
+            }
+
+            var best = emptyList<Pair<Int, Int>>()
+            val bands = listOf(
+                y0All to y1All,
+                (y0All + (0.24f * spanY).toInt()) to y1All,
+                (y0All + (0.24f * spanY).toInt()) to (y1All - (0.16f * spanY).toInt()),
+            )
+            for ((by0, by1) in bands) {
+                val cand = findInBand(by0, by1)
+                if (cand.size > best.size) best = cand
+            }
+            return best
+        }
+
+        /**
+         * Zero out verified white column gutters inside DBNet's foreground mask BEFORE BFS,
+         * while preserving full-width headlines/banners whose ink crosses the gutter.
+         */
+        fun carveGuttersInFg(
+            fg: BooleanArray,
+            ink: BooleanArray,
+            guttersMap: List<Pair<Int, Int>>,
+            mapW: Int,
+            mapH: Int,
+        ) {
+            if (guttersMap.isEmpty()) return
+            val rowInk = FloatArray(mapH)
+            for ((gx0, gx1) in guttersMap) {
+                val gw = max(1, gx1 - gx0)
+                for (y in 0 until mapH) {
+                    val rowOff = y * mapW
+                    var cnt = 0
+                    for (x in gx0 until gx1) {
+                        if (ink[rowOff + x]) cnt++
+                    }
+                    rowInk[y] = cnt.toFloat() / gw
+                }
+                // 11-row box smooth matching Python `np.convolve(row_ink, ones(11)/11, mode="same")`
+                for (y in 0 until mapH) {
+                    var sum = 0f
+                    for (dy in -5..5) {
+                        val yy = y + dy
+                        if (yy in 0 until mapH) sum += rowInk[yy]
+                    }
+                    if (sum / 11f <= 0.09f) {
+                        val rowOff = y * mapW
+                        for (x in gx0 until gx1) fg[rowOff + x] = false
+                    }
+                }
+            }
+        }
+
+        /**
+         * Partition raw boxes into [Top Banners (-1)] -> [Col 0..K-1] -> [Bottom Footers (100)],
+         * merging lines and applying headroom strictly within each column zone.
+         */
+        fun segmentColumnsAndMergeLines(
+            rawBoxes: List<TextBox>,
+            origW: Int,
+            origH: Int,
+            guttersOrig: List<Pair<Int, Int>> = emptyList(),
+        ): List<TextBox> {
+            if (rawBoxes.isEmpty()) return emptyList()
+            if (guttersOrig.isEmpty()) {
+                val merged = mergeBoxesIntoLines(rawBoxes)
+                return applyMeeteiHeadroom(merged, origW, origH)
+            }
+
+            val nCols = guttersOrig.size + 1
+            val colBounds = ArrayList<Pair<Int, Int>>(nCols)
+            var prevX = 0
+            for ((g0, g1) in guttersOrig) {
+                val gMid = (g0 + g1) / 2
+                colBounds.add(prevX to gMid)
+                prevX = gMid
+            }
+            colBounds.add(prevX to origW)
+
+            val bannerBoxes = ArrayList<TextBox>()
+            val colRaw = Array(nCols) { ArrayList<TextBox>() }
+
+            for (b in rawBoxes) {
+                val er = (b.height * 0.15f).toInt()
+                val bx0Core = b.x0 + er
+                val bx1Core = b.x1 - er
+                val crosses = guttersOrig.any { (gx0, gx1) -> bx0Core < gx0 && bx1Core > gx1 }
+                if (crosses) {
+                    bannerBoxes.add(b)
+                } else {
+                    val cx = 0.5f * (b.x0 + b.x1)
+                    var cid = 0
+                    for (i in colBounds.indices) {
+                        if (cx >= colBounds[i].first && cx <= colBounds[i].second) {
+                            cid = i
+                            break
+                        }
+                    }
+                    val (c0, c1) = colBounds[cid]
+                    val cb = TextBox(max(b.x0, c0), b.y0, min(b.x1, c1), b.y1, columnId = cid)
+                    if (cb.width >= 10) colRaw[cid].add(cb)
+                }
+            }
+
+            val allBodyYs = ArrayList<Float>()
+            for (cl in colRaw) for (b in cl) allBodyYs.add(b.yCenter)
+            val bodyMidY = if (allBodyYs.isNotEmpty()) medianFloat(allBodyYs) else origH * 0.5f
+
+            val topBanners = bannerBoxes
+                .filter { it.yCenter < bodyMidY }
+                .map { it.copy(columnId = -1) }
+            val botBanners = bannerBoxes
+                .filter { it.yCenter >= bodyMidY }
+                .map { it.copy(columnId = 100) }
+
+            val result = ArrayList<TextBox>(rawBoxes.size)
+            if (topBanners.isNotEmpty()) {
+                val m = mergeBoxesIntoLines(topBanners).map { it.copy(columnId = -1) }
+                result.addAll(applyMeeteiHeadroom(m, origW, origH))
+            }
+            for (cid in 0 until nCols) {
+                if (colRaw[cid].isNotEmpty()) {
+                    val m = mergeBoxesIntoLines(colRaw[cid]).map { it.copy(columnId = cid) }
+                    result.addAll(applyMeeteiHeadroom(m, origW, origH, colBounds = colBounds[cid]))
+                }
+            }
+            if (botBanners.isNotEmpty()) {
+                val m = mergeBoxesIntoLines(botBanners).map { it.copy(columnId = 100) }
+                result.addAll(applyMeeteiHeadroom(m, origW, origH))
+            }
+            return result
         }
 
         fun fromAssets(

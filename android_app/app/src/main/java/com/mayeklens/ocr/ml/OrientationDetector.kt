@@ -54,13 +54,20 @@ object OrientationDetector {
     }
 
     fun mirrorBoxes180(boxes: List<TextBox>, imgW: Int, imgH: Int): List<TextBox> {
+        val maxBodyCol = boxes.filter { it.columnId in 0..99 }.maxOfOrNull { it.columnId } ?: 0
         return boxes.mapNotNull { b ->
             val nx0 = max(0, imgW - b.x1)
             val ny0 = max(0, imgH - b.y1)
             val nx1 = min(imgW, imgW - b.x0)
             val ny1 = min(imgH, imgH - b.y0)
-            if (nx1 > nx0 && ny1 > ny0) TextBox(nx0, ny0, nx1, ny1) else null
-        }.sortedWith(compareBy<TextBox> { it.yCenter }.thenBy { it.x0 })
+            val mirroredCol = when {
+                b.columnId < 0 -> 100
+                b.columnId >= 100 -> -1
+                maxBodyCol > 0 -> maxBodyCol - b.columnId
+                else -> 0
+            }
+            if (nx1 > nx0 && ny1 > ny0) TextBox(nx0, ny0, nx1, ny1, columnId = mirroredCol) else null
+        }.sortedWith(compareBy<TextBox> { it.columnId }.thenBy { it.yCenter }.thenBy { it.x0 })
     }
 
     private fun medianAspect(boxes: List<TextBox>): Float {

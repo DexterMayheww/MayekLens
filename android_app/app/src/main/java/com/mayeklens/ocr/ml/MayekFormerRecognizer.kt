@@ -145,6 +145,17 @@ class MayekFormerRecognizer(
 
         val resized = if (crop.width == scaledW && crop.height == targetH) {
             crop
+        } else if (crop.height > targetH * 2 && crop.width > scaledW * 2) {
+            // Progressive 2x mipmap halving before final resize preserves tiny 2-3px Unap (ꯨ) notches under Apun (꯭)
+            var cur = crop
+            while (cur.height > targetH * 2 && cur.width > scaledW * 2) {
+                val next = Bitmap.createScaledBitmap(cur, max(scaledW, cur.width / 2), max(targetH, cur.height / 2), true)
+                if (cur !== crop) cur.recycle()
+                cur = next
+            }
+            val fin = Bitmap.createScaledBitmap(cur, scaledW, targetH, true)
+            if (cur !== crop) cur.recycle()
+            fin
         } else {
             Bitmap.createScaledBitmap(crop, scaledW, targetH, true)
         }
@@ -215,8 +226,8 @@ class MayekFormerRecognizer(
     fun recognizeLine(
         crop: Bitmap,
         useUltraRefine: Boolean = false,
-        confThreshold: Float = 0.85f,
-        maxPasses: Int = 2,
+        confThreshold: Float = 0.72f,
+        maxPasses: Int = 1,
     ): LinePrediction {
         val (chw, bucketW) = preprocessLine(crop)
         val imgTensor = OnnxTensor.createTensor(

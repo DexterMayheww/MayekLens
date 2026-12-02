@@ -327,11 +327,12 @@ fun SettingsSheet(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DecoderMode.entries.forEach { dec ->
                         val enabled = dec == DecoderMode.FAST_CTC || supportsUltraRefine
+                        val chipLabel = if (dec == DecoderMode.FAST_CTC) "${dec.label} (Recommended)" else dec.label
                         FilterChip(
                             selected = settings.decoderMode == dec,
                             enabled = enabled,
                             onClick = { onUpdate(settings.copy(decoderMode = dec)) },
-                            label = { Text(dec.label, fontSize = 13.sp) },
+                            label = { Text(chipLabel, fontSize = 13.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MayekColors.TealDim,
                                 selectedLabelColor = MayekColors.Teal,

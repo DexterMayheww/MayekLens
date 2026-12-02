@@ -12,8 +12,8 @@ android {
         applicationId = "com.mayeklens.ocr"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.1.1"
+        versionCode = 3
+        versionName = "2.2.0"
 
         // Target Redmi Note 8 Pro (MediaTek Helio G90T ARM64) strictly to keep APK compact (~40-55 MB)
         ndk {

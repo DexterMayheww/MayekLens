@@ -95,7 +95,7 @@ class OcrEngine(private val appContext: Context) {
                 val rawLines = ArrayList<OcrLine>(oriented.boxes.size)
 
                 for (box in oriented.boxes) {
-                    val cached = if (!useUltra) oriented.cachedPredictions[box] else null
+                    val cached = oriented.cachedPredictions[box]?.takeIf { !useUltra || it.confidence >= 0.90f }
                     val pred = if (cached != null) {
                         cached
                     } else {
