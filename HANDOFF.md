@@ -3,13 +3,13 @@
 **Last Updated:** 2026-12-02  
 **Workspace:** `c:\Users\Renn\Documents\Projects\AI` (Standalone Git repo on `main`)  
 **GitHub Remote:** `https://github.com/DexterMayheww/MayekLens.git` (**Public**)  
-**Latest Verified Code Commit:** `01d39f8` (plus this `HANDOFF.md` & updated `IMPLEMENTATION_PLAN.md`)
+**Latest Verified Code Commit:** `01d39f8` (plus this `HANDOFF.md`, [docs/MOBILE_OCR_AND_TRAINING_ROADMAP.md](docs/MOBILE_OCR_AND_TRAINING_ROADMAP.md), and [docs/ARCHITECTURE_AND_PHASE0_BLUEPRINT.md](docs/ARCHITECTURE_AND_PHASE0_BLUEPRINT.md))
 
 ---
 
 ## 1. Mission for the Next Session (User's Direct Request)
 
-Build two tightly connected deliverables — following the AI-paced roadmap in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md):
+Build two tightly connected deliverables — following the AI-paced roadmap in [docs/MOBILE_OCR_AND_TRAINING_ROADMAP.md](docs/MOBILE_OCR_AND_TRAINING_ROADMAP.md) (with full original `MayekFormer-2D` architecture & 56-char Unicode reference preserved in [docs/ARCHITECTURE_AND_PHASE0_BLUEPRINT.md](docs/ARCHITECTURE_AND_PHASE0_BLUEPRINT.md)):
 
 ### Priority A — Train `MayekFormer-2D v2.1` for Newspaper & Music-Video Fonts
 - **Observed Problem:** The Phase 0 checkpoint (`best.pt`, `99.99%` val acc) reads default `NotoSansMeeteiMayek` / Google Sans text at **~100% accuracy**, including high *Nung* (`ꯪ`) diacritics (`ꯏꯪꯂꯤꯁ`), **but drops to `<10%` accuracy on Manipuri newspapers (*Poknapham*, *Sangai Express*, *Hueiyen Lanpao*) and Manipuri music video subtitles** whose fonts are not publicly downloadable online.

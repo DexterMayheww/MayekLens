@@ -1,4 +1,7 @@
-# Implementation Plan — **MayekLens / MayekFormer-2D v2**
+# Mobile OCR & Font Generalization Roadmap — **MayekLens / MayekFormer-2D v2.1+**
+
+> [!NOTE]
+> **Related Technical Blueprint:** For the full first-principles `MayekFormer-2D` architecture specification, 56-character Meetei Mayek Unicode tables (`U+ABC0–U+ABFF`), Mermaid architecture diagram, loss equations, and 3-stage handwriting/EMA pipeline (for NIELIT Imphal B.Tech thesis documentation), see [ARCHITECTURE_AND_PHASE0_BLUEPRINT.md](ARCHITECTURE_AND_PHASE0_BLUEPRINT.md).
 
 ## Goal Description
 
@@ -38,7 +41,7 @@ Build Manipur's strongest open, **offline-capable Meetei Mayek (`U+ABC0–U+ABFF
 ## Phase 1 Technical Spec: Newspaper & Music-Video Font Training (`MayekFormer-2D v2.1`)
 
 ### Root Cause of Current `<10%` Failure on Newspapers & Music Videos
-- [configs/synth_engine.yaml](configs/synth_engine.yaml) trained Phase 0 solely on 4 weights of a single geometric sans-serif typeface (`NotoSansMeeteiMayek`: Regular, Medium, SemiBold, Bold).
+- [../configs/synth_engine.yaml](../configs/synth_engine.yaml) trained Phase 0 solely on 4 weights of a single geometric sans-serif typeface (`NotoSansMeeteiMayek`: Regular, Medium, SemiBold, Bold).
 - Real Manipuri newspapers (*Poknapham*, *Sangai Express*, *Hueiyen Lanpao*) and music videos use calligraphic/serif/condensed fonts (often legacy ASCII-mapped TTFs from PageMaker/CorelDraw/Premiere Pro that aren't publicly downloadable as Unicode TTFs) plus thick text outlines, drop shadows, and busy photo/video backgrounds.
 
 ### 4-Prong Solution (Works Even When Fonts Cannot Be Downloaded)
@@ -50,7 +53,7 @@ Build Manipur's strongest open, **offline-capable Meetei Mayek (`U+ABC0–U+ABFF
    - **Newspaper Profile (`newsprint`):** Condensed narrow columns, halftone ink bleed/speckle, low-DPI grayscale/sepia paper, faint reverse-page bleed-through, uneven mobile camera shadows, and column border lines.
    - **Music-Video Subtitle Profile (`mv_subtitle`):** Thick contrasting stroke outlines (`stroke_width=2–5 px`), hard/soft drop shadows, neon/colored/gradient fills, composited over random high-contrast photo/frame crops and JPEG/H.264 compression artifacts.
 3. **One-Shot Glyph-Bank Composer for Unavailable Fonts (`src/mayek_ocr/data/glyph_bank_synth.py`):**
-   - Reuse the 56-glyph extraction architecture from [src/mayek_ocr/data/sheet_to_font.py](src/mayek_ocr/data/sheet_to_font.py): allow dropping 1 cropped sample per glyph (from a newspaper PDF or MV screenshot, or traced on the 56-char A4 sheet) into `/MyDrive/MayekLens/glyph_banks/<style_name>/` and synthesizing **10,000+ realistic lines** in that exact unavailable font style.
+   - Reuse the 56-glyph extraction architecture from [../src/mayek_ocr/data/sheet_to_font.py](../src/mayek_ocr/data/sheet_to_font.py): allow dropping 1 cropped sample per glyph (from a newspaper PDF or MV screenshot, or traced on the 56-char A4 sheet) into `/MyDrive/MayekLens/glyph_banks/<style_name>/` and synthesizing **10,000+ realistic lines** in that exact unavailable font style.
 4. **Real-Crop TSV Fine-Tuning + GRL Domain Adaptation (`src/mayek_ocr/training/train.py`):**
    - Add a lightweight real-crop loader (`--real-tsv /content/drive/MyDrive/MayekLens/real_crops/labels.tsv`, format `rel_img_path\tunicode_text`) mixing **30% real newspaper/MV line crops** (even `300–800` labeled crops!) with **70% multi-font synthetic replay**, with the existing GRL domain-adversarial head active (`domain_id`: synthetic vs. real newspaper/MV).
    - Warm-start directly from `/content/drive/MyDrive/MayekLens/checkpoints/week1_poc/best.pt` so convergence takes **`~45–90 min`** on Colab L4/T4 instead of training from scratch.
