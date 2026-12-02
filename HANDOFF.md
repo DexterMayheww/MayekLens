@@ -48,13 +48,14 @@ Sideload testing `MayekLens-OCR-v2.1.1-arm64-v8a.apk` (`56.89 MB`) on real physi
   - Upgrade `LegacyKeymap` / `_split_script_runs` in `synth_printed.py` so `RATHA99`/`rathayek` lines with `.`, `:`, `,`, `(`, `)`, `-`, ASCII digits render Meetei segments in `RATHA99` and Latin punctuation/decimal dots cleanly via `latin_font` (zero dropped lines, zero tofu!).
   - Add a **high-density Cheitap stress drill** (all 7 vocalic Cheitaps `ꯣ ꯤ ꯥ ꯦ ꯧ ꯨ ꯩ` + `ꯪ` *Nung* + `꯬` *Lum* under degraded newsprint & tight crops).
 
-### Goal 3 (CRITICAL — Noto Sans `Apun Iyek (꯭)` + `Unap (ꯨ)` Near-Invisibility):
-- **What happens:** On `NotoSansMeeteiMayek`, conjuncts with *Unap* (`C1 + ꯭ + C2 + ꯨ`, e.g., `ꯄ꯭ꯔꯨ`, `ꯀ꯭ꯔꯨ`, `ꯒ꯭ꯔꯨ`, `ꯁ꯭ꯀꯨ`, `ꯇ꯭ꯔꯨ`) place the *Unap* (`ꯨ`) mark right against/inside the *Apun Iyek* (`꯭`) underline bar — making `ꯨ` nearly invisible to the naked eye and easily smeared away during downsampling.
-- **Root cause:** Only `~0.05%` (~25 lines out of 48,000!) of Phase 1 training data contained `C1 + ꯭ + C2 + ꯨ` in Noto Sans, AND Android `Bitmap.createScaledBitmap(..., true)` uses bilinear filtering that blurs 1–2px sub-pixel notches.
+### Goal 3 (CRITICAL — Noto Sans `Apun Iyek (꯭)` + `Unap (ꯨ)` Near-Invisibility — Exact Reference: `clippings/NotoSans1.jpeg`):
+- **Observed directly in `clippings/NotoSans1.jpeg` (Line 1, Word 3: `ꯁ꯭ꯀꯨꯜ/ꯀꯣꯂꯦꯖ`):**
+  - On `NotoSansMeeteiMayek`, the horizontal *Apun Iyek* (`꯭`) bar under `C1 + C2` (`ꯁ + ꯀ`) passes **directly through the *Unap* (`ꯨ`) mark under `C2` (`ꯀ`)**, leaving only tiny 2–3px notches poking just below the `꯭` bar! (Also note zero-space `/` punctuation in `ꯁ꯭ꯀꯨꯜ/ꯀꯣꯂꯦꯖ`.)
+  - Because Phase 1 had only `~0.05%` (~25 lines out of 48,000!) containing `C1 + ꯭ + C2 + ꯨ` in Noto Sans — AND `Bitmap.createScaledBitmap(..., true)` bilinear filtering smears those 2–3px teeth — the model drops `ꯨ` (predicting `ꯁ꯭ꯀꯜ` instead of `ꯁ꯭ꯀꯨꯜ`).
 - **Exact Fix (2-part: Model + Preprocessing):**
-  1. **Targeted Minimal-Pair Drills in `corpus_builder.py`:** Add a dedicated drill category (~3,000 lines, heavily rendered in `NotoSansMeeteiMayek` across all 8 weights + `Eeyek`/`RATHA99`/`rathayek`, both light & dark mode!) specifically contrasting `C1 + ꯭ + C2` vs `C1 + ꯭ + C2 + ꯨ` (and `C1 + ꯭ + C2 + {ꯤ, ꯥ, ꯦ, ꯩ, ꯣ, ꯧ, ꯪ}`), e.g., `ꯀ꯭ꯔ ꯀ꯭ꯔꯨ ꯄ꯭ꯔ ꯄ꯭ꯔꯨ ꯁ꯭ꯀ ꯁ꯭ꯀꯨ ꯒ꯭ꯔ ꯒ꯭ꯔꯨ`. First visually inspect HarfBuzz-rendered `C1+꯭+C2` vs `C1+꯭+C2+ꯨ` zoomed 4× on Colab to verify pixel distinguishability!
-  2. **Crisp Downsampling / Micro-Contrast Guard (`MayekFormerRecognizer.kt`):** When shrinking tall crops to `H=64` (or on high-contrast print), preserve thin bottom diacritic notches (test mild unsharp mask or bicubic/area downsample parity vs bilinear on Colab!).
-  3. **Warm-Start Fine-Tune `v2.2` on Colab T4 (~6–8 epochs from `phase1_v21/best.pt`, ~25 min):** Generate targeted `synth_phase22` (~30K–45K lines mixing balanced 4-font natural lines with preserved `꯫` + punctuation + `Apun+Unap` minimal pairs + heavy Cheitap/newsprint drills), fine-tune with cosine LR `1.5e-4 -> 1e-5`, verify zero regression on `synth_phase1/val` (`>= 99.4%`) AND massive gains on `Apun+Unap` + punctuation + `Newspaper1/2.jpeg`, then re-export INT8 ONNX (`mayekformer_ctc_int8.onnx` + `mayekformer_refine_int8.onnx`)!
+  1. **Targeted Minimal-Pair Drills in `corpus_builder.py`:** Add a dedicated drill category (~3,000 lines, heavily rendered in `NotoSansMeeteiMayek` across all 8 weights + `Eeyek`/`RATHA99`/`rathayek`, both light & dark mode!) specifically contrasting `C1 + ꯭ + C2` vs `C1 + ꯭ + C2 + ꯨ` (and `C1 + ꯭ + C2 + {ꯤ, ꯥ, ꯦ, ꯩ, ꯣ, ꯧ, ꯪ}`), including real Manipuri words (`ꯁ꯭ꯀꯨꯜ`, `ꯄ꯭ꯔꯨꯐ`, `ꯒ꯭ꯔꯨꯞ`, `ꯀ꯭ꯔꯨ`, `ꯇ꯭ꯔꯨ`, `ꯁ꯭ꯀꯨꯜ/ꯀꯣꯂꯦꯖ` with zero-space `/`). Visually inspect 4× zoomed HarfBuzz renders on Colab to verify exact glyph collision parity with `clippings/NotoSans1.jpeg`!
+  2. **Crisp Downsampling / Micro-Contrast Guard (`MayekFormerRecognizer.kt`):** When shrinking tall crops to `H=64`, preserve those 2–3px bottom *Unap* notches under `꯭` (benchmark area/bicubic or mild 3×3 unsharp mask vs bilinear on Colab!).
+  3. **Warm-Start Fine-Tune `v2.2` on Colab T4 (~6–8 epochs from `phase1_v21/best.pt`, ~25 min):** Generate targeted `synth_phase22` (~35K lines mixing balanced 4-font natural lines with preserved `꯫` + punctuation `/` `,` `.` `:` `(` `)` `-` + `Apun+Unap` minimal pairs + heavy Cheitap/newsprint drills), fine-tune with cosine LR `1.5e-4 -> 1e-5`, verify zero regression on `synth_phase1/val` (`>= 99.4%`), **exact `ꯁ꯭ꯀꯨꯜ/ꯀꯣꯂꯦꯖ` recognition on `clippings/NotoSans1.jpeg`**, and improved Cheitap + punctuation + 3-column accuracy on `Newspaper1.jpeg` / `Newspaper2.jpeg`, then re-export INT8 ONNX (`mayekformer_ctc_int8.onnx` + `mayekformer_refine_int8.onnx`)!
 
 ### Goal 4 (MEDIUM — Tight Newsprint Clamping & Ultra Refine Speed):
 - **Tight Vertical Clamping (`DbNetDetector.kt`):** In `applyMeeteiHeadroom`, change `midY + 2` / `midY - 2` to exact `midY` (zero-overlap between consecutive tightly stacked newspaper lines so adjacent line strokes don't bleed into the crop and confuse *Nung* / *Unap*).
@@ -77,7 +78,7 @@ Sideload testing `MayekLens-OCR-v2.1.1-arm64-v8a.apk` (`56.89 MB`) on real physi
 ### Repo Verification Assets
 - `scripts/verify_mobile_pipeline.py` — 1:1 Python mirror of `DbNetDetector.kt` + `MayekFormerRecognizer.kt`
 - `tests/` — **43/43 pytest passing** (including `tests/test_mobile_pipeline.py`)
-- `clippings/` (local untracked, DO NOT commit blindly) — `Newspaper1.jpeg`, `Newspaper2.jpeg` (3-column!), `music1..6.png`
+- `clippings/` (local untracked, DO NOT commit blindly) — `Newspaper1.jpeg` (1-col newsprint), `Newspaper2.jpeg` (3-col newsprint + banner), `NotoSans1.jpeg` (dark-mode Noto Sans with `ꯁ꯭ꯀꯨꯜ/ꯀꯣꯂꯦꯖ` `Apun+Unap` collision & `/`), `music1..6.png`
 
 ---
 
