@@ -249,6 +249,34 @@ def render_paragraph_overlay(
     return np.array(pil_img)
 
 
+def render_detection_boxes_overlay(
+    image_rgb: np.ndarray,
+    boxes: Sequence[Box],
+    draw_subtle_frame: bool = True,
+) -> np.ndarray:
+    """Render clean translucent bounding-box highlights on the upright image for OCR-only mode."""
+    if not boxes or not draw_subtle_frame:
+        return image_rgb.copy()
+
+    h, w = image_rgb.shape[:2]
+    base = Image.fromarray(image_rgb).convert("RGBA")
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    for bx0, by0, bx1, by1 in boxes:
+        x0, y0 = max(0, int(bx0)), max(0, int(by0))
+        x1, y1 = min(w, int(bx1)), min(h, int(by1))
+        if x1 - x0 < 6 or y1 - y0 < 6:
+            continue
+        bg_col = _sample_border_color(image_rgb, x0, y0, x1, y1)
+        accent = (45, 212, 191, 220) if sum(bg_col) < 380 else (13, 148, 136, 220)
+        fill = (45, 212, 191, 28) if sum(bg_col) < 380 else (13, 148, 136, 24)
+        draw.rounded_rectangle([x0, y0, x1, y1], radius=6, fill=fill, outline=accent, width=2)
+
+    composited = Image.alpha_composite(base, overlay).convert("RGB")
+    return np.array(composited)
+
+
 def render_ar_overlay(
     image_rgb: np.ndarray,
     boxes: Sequence[OverlayBox],

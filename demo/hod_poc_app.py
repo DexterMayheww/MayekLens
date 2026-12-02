@@ -37,11 +37,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT))
 
-from demo.overlay_renderer import OverlayBlock, render_paragraph_overlay
+from demo.overlay_renderer import OverlayBlock, render_detection_boxes_overlay, render_paragraph_overlay
 from mayek_ocr.data.dataset import pick_width_bucket, preprocess_line_image
 from mayek_ocr.data.sheet_to_font import extract_sheet_glyphs
 from mayek_ocr.models.mayekformer import MayekFormer2D, MayekFormerConfig
-from mayek_ocr.postprocess import SentenceGroup, group_lines_to_paragraphs_and_sentences
+from mayek_ocr.orientation import OrientationResult, count_meetei_chars, detect_and_orient_image
+from mayek_ocr.postprocess import ParagraphBlock, SentenceGroup, group_lines_to_paragraphs_and_sentences
 from mayek_ocr.unicode_grammar import MeeteiMayekVocab
 
 HEAD_HTML = """
@@ -319,12 +320,57 @@ footer {
 }
 
 .ml-panel,
+.ml-settings,
 .ml-image-frame {
   border-radius: 14px !important;
   border: 1px solid var(--ml-border) !important;
   background: var(--ml-surface) !important;
   box-shadow: var(--ml-shadow) !important;
   overflow: hidden !important;
+}
+
+/* Compact Collapsible Settings Panel */
+.ml-settings {
+  border-radius: 12px !important;
+}
+
+.ml-settings > button.label-wrap,
+.ml-settings .label-wrap {
+  padding: 10px 14px !important;
+  font-family: var(--font-mono) !important;
+  font-size: 0.74rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.06em !important;
+  text-transform: uppercase !important;
+  color: var(--ml-ink-2) !important;
+  background: var(--ml-surface) !important;
+}
+
+.ml-settings .label-wrap:hover {
+  color: var(--ml-accent) !important;
+}
+
+.ml-settings .wrap {
+  padding: 6px 12px 12px 12px !important;
+  border-top: 1px solid var(--ml-border) !important;
+}
+
+.ml-passage-text--mtei {
+  font-family: 'Noto Sans Meetei Mayek', var(--font);
+  font-size: 1.12rem;
+  line-height: 1.65;
+  font-weight: 500;
+}
+
+.ml-live-mtei--hero {
+  font-family: 'Noto Sans Meetei Mayek', var(--font);
+  font-size: 1.24rem;
+  line-height: 1.65;
+  color: var(--ml-ink);
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: var(--ml-surface-2);
+  word-break: break-word;
 }
 
 .ml-image-frame .image-container,
@@ -706,7 +752,7 @@ def _rear_webcam_options():
 
 
 def _count_meetei_chars(text: str) -> int:
-    return sum(1 for ch in text if "\uABC0" <= ch <= "\uABFF")
+    return count_meetei_chars(text)
 
 
 def _render_empty_html(message: str) -> str:
@@ -721,25 +767,45 @@ def _render_telemetry_html(items: List[Tuple[str, str, bool]]) -> str:
     return f'<div class="ml-telemetry">{"".join(pills)}</div>'
 
 
-def _render_sentence_cards_html(sentences: List[SentenceGroup]) -> str:
+def _render_sentence_cards_html(
+    sentences: List[SentenceGroup],
+    show_translation: bool = True,
+    grouped: bool = True,
+) -> str:
     if not sentences:
-        return _render_empty_html("No Meetei Mayek text detected. Try toggling Single Cropped Line mode.")
+        return _render_empty_html("No Meetei Mayek text detected. Try adjusting Orientation or Single Line in Settings.")
 
     blocks: List[str] = []
-    joined_trans = " ".join(s.translated_text.strip() for s in sentences if s.translated_text.strip())
-    if len(sentences) > 1 and joined_trans:
-        blocks.append(
-            '<div class="ml-passage-card">'
-            '<div class="ml-passage-label">Full Translated Passage</div>'
-            f'<div class="ml-passage-text">{html.escape(joined_trans)}</div>'
-            "</div>"
-        )
+    if show_translation:
+        joined_trans = " ".join(s.translated_text.strip() for s in sentences if s.translated_text.strip())
+        if len(sentences) > 1 and joined_trans:
+            blocks.append(
+                '<div class="ml-passage-card">'
+                '<div class="ml-passage-label">Full Translated Passage</div>'
+                f'<div class="ml-passage-text">{html.escape(joined_trans)}</div>'
+                "</div>"
+            )
+    else:
+        joined_src = " ".join(s.text.strip() for s in sentences if s.text.strip())
+        if len(sentences) > 1 and joined_src:
+            blocks.append(
+                '<div class="ml-passage-card">'
+                '<div class="ml-passage-label">Full Extracted Meetei Mayek</div>'
+                f'<div class="ml-passage-text ml-passage-text--mtei">{html.escape(joined_src)}</div>'
+                "</div>"
+            )
 
     for idx, sent in enumerate(sentences, start=1):
         src_clean = html.escape(sent.text) if sent.text else "—"
-        tgt_clean = html.escape(sent.translated_text) if sent.translated_text else "—"
         n_lines = len(sent.line_boxes)
-        span_tag = f"SENTENCE {idx:02d} · {n_lines} {'LINE' if n_lines == 1 else 'LINES'}"
+        if grouped:
+            span_tag = f"SENTENCE {idx:02d} · {n_lines} {'LINE' if n_lines == 1 else 'LINES'}"
+        else:
+            span_tag = f"LINE {idx:02d}"
+        trans_row = ""
+        if show_translation:
+            tgt_clean = html.escape(sent.translated_text) if sent.translated_text else "—"
+            trans_row = f'  <div class="ml-trans-text">{tgt_clean}</div>'
         blocks.append(
             '<div class="ml-line-card">'
             '  <div class="ml-line-top">'
@@ -747,7 +813,7 @@ def _render_sentence_cards_html(sentences: List[SentenceGroup]) -> str:
             f'    <span class="ml-conf-pill">{sent.confidence * 100:.0f}%</span>'
             "  </div>"
             f'  <div class="ml-mtei-text">{src_clean}</div>'
-            f'  <div class="ml-trans-text">{tgt_clean}</div>'
+            f"{trans_row}"
             "</div>"
         )
     return f'<div class="ml-results-stack">{"".join(blocks)}</div>'
@@ -759,36 +825,51 @@ def _render_live_hud_html(
     sentences: Optional[List[SentenceGroup]] = None,
     latency_ms: float = 0.0,
     backend: str = "",
+    show_translation: bool = True,
+    angle_deg: int = 0,
 ) -> str:
     cls = "ml-live-hud ml-live-hud--locked" if locked else "ml-live-hud"
-    meta_pill = ""
+    pills: List[str] = []
+    if angle_deg:
+        pills.append(f'<span class="ml-badge">↻ {angle_deg}°</span>')
     if locked and latency_ms > 0:
         n_s = len(sentences or [])
-        meta_pill = f'<span class="ml-conf-pill">{n_s} {"sent" if n_s == 1 else "sents"} · {latency_ms:.0f} ms</span>'
+        unit = "sent" if n_s == 1 else "sents"
+        pills.append(f'<span class="ml-conf-pill">{n_s} {unit} · {latency_ms:.0f} ms</span>')
+    elif not show_translation:
+        pills.append('<span class="ml-badge">OCR Only</span>')
     elif backend:
-        meta_pill = f'<span class="ml-badge">{html.escape(backend)}</span>'
+        pills.append(f'<span class="ml-badge">{html.escape(backend)}</span>')
+    meta_html = f'<div class="ml-meta-badges">{"".join(pills)}</div>' if pills else ""
 
     if not locked or not sentences:
         return (
             f'<div class="{cls}">'
             '  <div class="ml-live-bar">'
             f'    <span class="ml-live-status"><span class="ml-live-dot"></span>{html.escape(status_label)}</span>'
-            f"    {meta_pill}"
+            f"    {meta_html}"
             "  </div>"
-            '  <div class="ml-trans-text">Point your rear camera at a Meetei Mayek textbook, signboard, or screen. Text pops up here automatically without closing the camera.</div>'
+            '  <div class="ml-trans-text">Point your rear camera at Meetei Mayek text in portrait or landscape. Text pops up here automatically without closing the camera.</div>'
             "</div>"
         )
 
-    full_trans = " ".join(s.translated_text.strip() for s in sentences if s.translated_text.strip())
     full_mtei = " ".join(s.text.strip() for s in sentences if s.text.strip())
+    if show_translation:
+        full_trans = " ".join(s.translated_text.strip() for s in sentences if s.translated_text.strip())
+        body_html = (
+            f'  <div class="ml-live-translation">{html.escape(full_trans or "—")}</div>'
+            f'  <div class="ml-live-mtei">{html.escape(full_mtei or "—")}</div>'
+        )
+    else:
+        body_html = f'  <div class="ml-live-mtei--hero">{html.escape(full_mtei or "—")}</div>'
+
     return (
         f'<div class="{cls}">'
         '  <div class="ml-live-bar">'
         f'    <span class="ml-live-status"><span class="ml-live-dot"></span>{html.escape(status_label)}</span>'
-        f"    {meta_pill}"
+        f"    {meta_html}"
         "  </div>"
-        f'  <div class="ml-live-translation">{html.escape(full_trans or "—")}</div>'
-        f'  <div class="ml-live-mtei">{html.escape(full_mtei or "—")}</div>'
+        f"{body_html}"
         "</div>"
     )
 
@@ -1042,59 +1123,153 @@ class MayekLensPoC:
         ms_per_line = (time.perf_counter() - t0) * 1000.0 / max(len(boxes), 1)
         return texts, confs, ms_per_line
 
+    def orient_image_and_detect(
+        self,
+        image_rgb: np.ndarray,
+        orientation_mode: str = "auto",
+        single_line_mode: bool = False,
+        hint_angle: Optional[int] = None,
+        probe_when_empty: bool = True,
+        fallback_full_image: bool = True,
+    ) -> OrientationResult:
+        def _detect(img: np.ndarray) -> List[Tuple[int, int, int, int]]:
+            return self.detect_lines(img, single_line_mode=False, fallback_full_image=False)
+
+        def _score_crops(img: np.ndarray, probe_boxes: List[Tuple[int, int, int, int]]) -> Tuple[List[str], List[float]]:
+            texts, confs, _ = self.recognize_crops(img, probe_boxes, mode="fast_ctc")
+            return texts, confs
+
+        res = detect_and_orient_image(
+            image_rgb=image_rgb,
+            detect_fn=_detect,
+            score_crops_fn=_score_crops,
+            mode=orientation_mode,
+            single_line_mode=single_line_mode,
+            hint_angle=hint_angle,
+            probe_when_empty=probe_when_empty,
+        )
+        if not res.boxes and fallback_full_image:
+            h, w = res.image_rgb.shape[:2]
+            res.boxes = [(0, 0, w, h)]
+        return res
+
+    @staticmethod
+    def _build_line_groups(
+        boxes: List[Tuple[int, int, int, int]],
+        texts: List[str],
+        confs: List[float],
+        group_sentences: bool,
+    ) -> Tuple[List[ParagraphBlock], List[SentenceGroup]]:
+        if group_sentences:
+            return group_lines_to_paragraphs_and_sentences(boxes, texts, confs)
+        paragraphs: List[ParagraphBlock] = []
+        sentences: List[SentenceGroup] = []
+        for idx, (box, text, conf) in enumerate(zip(boxes, texts, confs)):
+            cleaned = text.strip()
+            if not cleaned:
+                continue
+            sg = SentenceGroup(text=cleaned, line_boxes=[box], paragraph_id=idx, confidence=conf)
+            paragraphs.append(ParagraphBlock(paragraph_id=idx, line_boxes=[box], sentences=[sg]))
+            sentences.append(sg)
+        return paragraphs, sentences
+
     def run_lens(
         self,
         image_np: Optional[np.ndarray],
-        target_lang: str,
-        decode_mode: str,
-        single_line: bool,
+        target_lang: str = "eng_Latn",
+        decode_mode: str = "ultra",
+        single_line: bool = False,
+        show_translation: bool = True,
+        orientation_mode: str = "auto",
+        group_sentences: bool = True,
+        show_ar_frames: bool = True,
     ):
         if image_np is None:
             return None, _render_empty_html("Upload or snap a Meetei Mayek textbook, newspaper, or signboard photo."), ""
-        boxes = self.detect_lines(image_np, single_line_mode=single_line)
-        raw_texts, raw_confs, ms_line = self.recognize_crops(image_np, boxes, mode=decode_mode)
-        paragraphs, sentences = group_lines_to_paragraphs_and_sentences(boxes, raw_texts, raw_confs)
 
-        sent_texts = [s.text for s in sentences]
-        sent_translations = self.translator.translate(sent_texts, target_lang=target_lang)
-        for s, tr in zip(sentences, sent_translations):
-            s.translated_text = tr
-
-        overlay_blocks = [
-            OverlayBlock(
-                union_box=p.union_box,
-                line_boxes=p.line_boxes,
-                source_text=p.source_text,
-                translated_text=p.translated_text,
-                confidence=sum(s.confidence for s in p.sentences) / max(len(p.sentences), 1),
-            )
-            for p in paragraphs
-            if p.translated_text.strip()
-        ]
-        overlay_img = render_paragraph_overlay(image_np, overlay_blocks, target_lang=target_lang)
-
-        cards_html = _render_sentence_cards_html(sentences)
-        stats_html = _render_telemetry_html(
-            [
-                ("Lines", str(len(boxes)), False),
-                ("Sentences", str(len(sentences)), True),
-                ("OCR", f"{ms_line:.1f} ms/line", True),
-                ("MT", self.translator.backend, False),
-            ]
+        orient = self.orient_image_and_detect(
+            image_np,
+            orientation_mode=orientation_mode,
+            single_line_mode=single_line,
+            probe_when_empty=True,
+            fallback_full_image=True,
         )
+        work_img = orient.image_rgb
+        boxes = orient.boxes
+        raw_texts, raw_confs, ms_line = self.recognize_crops(work_img, boxes, mode=decode_mode)
+        use_grouping = bool(group_sentences and not single_line)
+        paragraphs, sentences = self._build_line_groups(boxes, raw_texts, raw_confs, group_sentences=use_grouping)
+
+        if show_translation and sentences:
+            sent_texts = [s.text for s in sentences]
+            sent_translations = self.translator.translate(sent_texts, target_lang=target_lang)
+            for s, tr in zip(sentences, sent_translations):
+                s.translated_text = tr
+
+            overlay_blocks = [
+                OverlayBlock(
+                    union_box=p.union_box,
+                    line_boxes=p.line_boxes,
+                    source_text=p.source_text,
+                    translated_text=p.translated_text,
+                    confidence=sum(s.confidence for s in p.sentences) / max(len(p.sentences), 1),
+                )
+                for p in paragraphs
+                if p.translated_text.strip()
+            ]
+            overlay_img = render_paragraph_overlay(
+                work_img,
+                overlay_blocks,
+                target_lang=target_lang,
+                draw_subtle_frame=bool(show_ar_frames),
+            )
+        else:
+            overlay_img = render_detection_boxes_overlay(
+                work_img,
+                boxes,
+                draw_subtle_frame=bool(show_ar_frames),
+            )
+
+        cards_html = _render_sentence_cards_html(
+            sentences,
+            show_translation=bool(show_translation),
+            grouped=use_grouping,
+        )
+        stat_items: List[Tuple[str, str, bool]] = [
+            ("Lines", str(len(boxes)), False),
+            ("Sentences" if use_grouping else "Blocks", str(len(sentences)), True),
+            ("OCR", f"{ms_line:.1f} ms/line", True),
+        ]
+        if orient.angle_deg:
+            stat_items.append(("Rotated", f"{orient.angle_deg}° CW", True))
+        if show_translation:
+            stat_items.append(("MT", self.translator.backend, False))
+        else:
+            stat_items.append(("Mode", "OCR Only", False))
+
+        stats_html = _render_telemetry_html(stat_items)
         return overlay_img, cards_html, stats_html
 
     def run_live_frame(
         self,
         frame_rgb: Optional[np.ndarray],
-        target_lang: str,
-        show_ar_preview: bool,
-        state: Optional[Dict[str, Any]],
+        target_lang: str = "eng_Latn",
+        show_ar_preview: bool = False,
+        state: Optional[Dict[str, Any]] = None,
+        show_translation: bool = True,
+        orientation_mode: str = "auto",
+        group_sentences: bool = True,
+        min_conf: float = 0.45,
     ):
         st: Dict[str, Any] = dict(state or {})
         if frame_rgb is None:
-            hud = _render_live_hud_html("Camera Ready", locked=False, backend=self.translator.backend)
-            return hud, st.get("last_ar"), st
+            hud = _render_live_hud_html(
+                "Camera Ready",
+                locked=False,
+                backend=self.translator.backend,
+                show_translation=bool(show_translation),
+            )
+            return hud, (st.get("last_ar") if show_ar_preview else None), st
 
         # Downscale large webcam frames for low-latency live recognition
         h, w = frame_rgb.shape[:2]
@@ -1108,93 +1283,144 @@ class MayekLensPoC:
         sig = cv2.resize(cv2.cvtColor(work, cv2.COLOR_RGB2GRAY), (32, 32), interpolation=cv2.INTER_AREA).astype(
             np.float32
         )
+        cur_cfg = (
+            target_lang,
+            bool(show_translation),
+            orientation_mode,
+            bool(group_sentences),
+            round(float(min_conf), 2),
+            bool(show_ar_preview),
+        )
         prev_sig = st.get("sig")
-        prev_lang = st.get("lang")
-        if prev_sig is not None and prev_lang == target_lang and st.get("last_hud"):
+        if prev_sig is not None and st.get("cfg") == cur_cfg and st.get("last_hud"):
             diff = float(np.mean(np.abs(sig - prev_sig)))
             # Scene unchanged — keep locked popup steady with zero GPU cost
             if diff < 3.5:
                 return st["last_hud"], (st.get("last_ar") if show_ar_preview else None), st
 
         t0 = time.perf_counter()
-        boxes = self.detect_lines(work, single_line_mode=False, fallback_full_image=False)
+        orient = self.orient_image_and_detect(
+            work,
+            orientation_mode=orientation_mode,
+            single_line_mode=False,
+            hint_angle=st.get("angle_deg"),
+            probe_when_empty=False,
+            fallback_full_image=False,
+        )
+        work_oriented = orient.image_rgb
+        boxes = orient.boxes
         if not boxes:
             st["sig"] = sig
-            st["lang"] = target_lang
-            hud = _render_live_hud_html("Scanning for Meetei Mayek…", locked=False, backend=self.translator.backend)
+            st["cfg"] = cur_cfg
+            st["angle_deg"] = 0
+            hud = _render_live_hud_html(
+                "Scanning for Meetei Mayek…",
+                locked=False,
+                backend=self.translator.backend,
+                show_translation=bool(show_translation),
+            )
             st["last_hud"] = hud
             return hud, (st.get("last_ar") if show_ar_preview else None), st
 
         # Cap live frame to top 10 lines for snappy responsiveness
         boxes = boxes[:10]
-        raw_texts, raw_confs, _ = self.recognize_crops(work, boxes, mode="fast_ctc")
-        paragraphs, sentences = group_lines_to_paragraphs_and_sentences(boxes, raw_texts, raw_confs)
+        raw_texts, raw_confs, _ = self.recognize_crops(work_oriented, boxes, mode="fast_ctc")
+        paragraphs, sentences = self._build_line_groups(
+            boxes,
+            raw_texts,
+            raw_confs,
+            group_sentences=bool(group_sentences),
+        )
 
         # Require genuine Meetei Mayek glyphs so non-text background objects don't trigger false popups
-        valid_sentences = [s for s in sentences if _count_meetei_chars(s.text) >= 2 and s.confidence >= 0.45]
+        conf_cut = float(min_conf)
+        valid_sentences = [s for s in sentences if _count_meetei_chars(s.text) >= 2 and s.confidence >= conf_cut]
         if not valid_sentences:
             st["sig"] = sig
-            st["lang"] = target_lang
-            hud = _render_live_hud_html("Scanning for Meetei Mayek…", locked=False, backend=self.translator.backend)
+            st["cfg"] = cur_cfg
+            hud = _render_live_hud_html(
+                "Scanning for Meetei Mayek…",
+                locked=False,
+                backend=self.translator.backend,
+                show_translation=bool(show_translation),
+                angle_deg=orient.angle_deg,
+            )
             st["last_hud"] = hud
             return hud, (st.get("last_ar") if show_ar_preview else None), st
 
-        # Avoid re-running MT if exact same Meetei Mayek text is still in view
-        text_key = (target_lang, "||".join(s.text for s in valid_sentences))
-        if st.get("text_key") == text_key and st.get("cached_translations"):
-            sent_translations = st["cached_translations"]
-        else:
-            sent_translations = self.translator.translate([s.text for s in valid_sentences], target_lang=target_lang)
-            st["text_key"] = text_key
-            st["cached_translations"] = sent_translations
+        # Lock detected angle for fast subsequent streaming frames
+        st["angle_deg"] = orient.angle_deg
 
-        for s, tr in zip(valid_sentences, sent_translations):
-            s.translated_text = tr
+        if show_translation:
+            # Avoid re-running MT if exact same Meetei Mayek text is still in view
+            text_key = (target_lang, "||".join(s.text for s in valid_sentences))
+            if st.get("text_key") == text_key and st.get("cached_translations"):
+                sent_translations = st["cached_translations"]
+            else:
+                sent_translations = self.translator.translate([s.text for s in valid_sentences], target_lang=target_lang)
+                st["text_key"] = text_key
+                st["cached_translations"] = sent_translations
+
+            for s, tr in zip(valid_sentences, sent_translations):
+                s.translated_text = tr
 
         ar_out = None
         if show_ar_preview:
-            valid_ids = {id(s) for s in valid_sentences}
-            overlay_blocks = []
-            for p in paragraphs:
-                p_sents = [s for s in p.sentences if id(s) in valid_ids and s.translated_text.strip()]
-                if not p_sents:
-                    continue
-                overlay_blocks.append(
-                    OverlayBlock(
-                        union_box=p.union_box,
-                        line_boxes=p.line_boxes,
-                        source_text=" ".join(s.text for s in p_sents),
-                        translated_text=" ".join(s.translated_text for s in p_sents),
-                        confidence=sum(s.confidence for s in p_sents) / len(p_sents),
+            if show_translation:
+                valid_ids = {id(s) for s in valid_sentences}
+                overlay_blocks = []
+                for p in paragraphs:
+                    p_sents = [s for s in p.sentences if id(s) in valid_ids and s.translated_text.strip()]
+                    if not p_sents:
+                        continue
+                    overlay_blocks.append(
+                        OverlayBlock(
+                            union_box=p.union_box,
+                            line_boxes=p.line_boxes,
+                            source_text=" ".join(s.text for s in p_sents),
+                            translated_text=" ".join(s.translated_text for s in p_sents),
+                            confidence=sum(s.confidence for s in p_sents) / len(p_sents),
+                        )
                     )
-                )
-            ar_out = render_paragraph_overlay(work, overlay_blocks, target_lang=target_lang)
+                ar_out = render_paragraph_overlay(work_oriented, overlay_blocks, target_lang=target_lang)
+            else:
+                ar_out = render_detection_boxes_overlay(work_oriented, boxes, draw_subtle_frame=True)
             st["last_ar"] = ar_out
 
         total_ms = (time.perf_counter() - t0) * 1000.0
         hud = _render_live_hud_html(
-            "Live Text Locked",
+            "Live Text Locked" if show_translation else "Live OCR Locked",
             locked=True,
             sentences=valid_sentences,
             latency_ms=total_ms,
             backend=self.translator.backend,
+            show_translation=bool(show_translation),
+            angle_deg=orient.angle_deg,
         )
         st["sig"] = sig
-        st["lang"] = target_lang
+        st["cfg"] = cur_cfg
         st["last_hud"] = hud
         return hud, (ar_out if show_ar_preview else None), st
 
     def run_baseline_comparison(self, image_np: Optional[np.ndarray], single_line: bool):
         if image_np is None:
             return _render_empty_html("Upload any Meetei Mayek photo to compare MayekFormer-2D v2 against EasyOCR and Tesseract.")
-        boxes = self.detect_lines(image_np, single_line_mode=single_line)
-        mf_texts, mf_confs, ms_line = self.recognize_crops(image_np, boxes, mode="ultra")
+        orient = self.orient_image_and_detect(
+            image_np,
+            orientation_mode="auto",
+            single_line_mode=single_line,
+            probe_when_empty=True,
+            fallback_full_image=True,
+        )
+        work_img = orient.image_rgb
+        boxes = orient.boxes
+        mf_texts, mf_confs, ms_line = self.recognize_crops(work_img, boxes, mode="ultra")
         _, sentences = group_lines_to_paragraphs_and_sentences(boxes, mf_texts, mf_confs)
         mf_joined = "\n".join(s.text for s in sentences if s.text) or "\n".join(t for t in mf_texts if t)
 
         try:
             reader = self._get_easyocr_baseline()
-            eo_res = reader.readtext(image_np, detail=0)
+            eo_res = reader.readtext(work_img, detail=0)
             eo_joined = "\n".join(eo_res) if eo_res else "(empty / unreadable)"
         except Exception as exc:
             eo_joined = f"(EasyOCR unavailable: {exc})"
@@ -1202,7 +1428,7 @@ class MayekLensPoC:
         tess_joined = "(Tesseract binary not installed)"
         if shutil.which("tesseract"):
             with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-                Image.fromarray(image_np).save(tf.name)
+                Image.fromarray(work_img).save(tf.name)
                 try:
                     proc = subprocess.run(
                         ["tesseract", tf.name, "stdout", "--psm", "6"],
@@ -1277,6 +1503,19 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
             """
         )
 
+        orientation_choices = [
+            ("Auto (Portrait & Landscape)", "auto"),
+            ("Original (0°)", "0"),
+            ("Rotate 90° CW", "90"),
+            ("Rotate 180°", "180"),
+            ("Rotate 270° CW", "270"),
+        ]
+        lang_choices = [
+            ("English", "eng_Latn"),
+            ("Bengali Script (Manipuri)", "mni_Beng"),
+            ("Hindi", "hin_Deva"),
+        ]
+
         with gr.Tabs():
             with gr.Tab("Photo"):
                 with gr.Row(equal_height=False):
@@ -1293,42 +1532,74 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                         snap_btn = gr.Button("Open Phone Camera (Direct Snap)", variant="secondary")
                         snap_btn.click(fn=None, inputs=[], outputs=[], js=NATIVE_CAMERA_JS)
 
-                        with gr.Group(elem_classes=["ml-panel"]):
+                        with gr.Accordion("Settings", open=False, elem_classes=["ml-settings"]):
+                            show_trans = gr.Checkbox(
+                                label="Show translation (uncheck for fast OCR-only)",
+                                value=True,
+                            )
                             with gr.Row():
                                 tgt_lang = gr.Dropdown(
-                                    choices=[
-                                        ("English", "eng_Latn"),
-                                        ("Bengali Script (Manipuri)", "mni_Beng"),
-                                        ("Hindi", "hin_Deva"),
-                                    ],
+                                    choices=lang_choices,
                                     value="eng_Latn",
                                     label="Target Language",
                                 )
-                                dec_mode = gr.Radio(
-                                    choices=[("Ultra (2D Refine)", "ultra"), ("Fast (CTC)", "fast_ctc")],
-                                    value="ultra",
-                                    label="Decoder",
+                                orient_mode = gr.Dropdown(
+                                    choices=orientation_choices,
+                                    value="auto",
+                                    label="Orientation",
                                 )
+                            dec_mode = gr.Radio(
+                                choices=[("Ultra (2D Refine)", "ultra"), ("Fast (CTC)", "fast_ctc")],
+                                value="ultra",
+                                label="Decoder",
+                            )
+                            group_sents = gr.Checkbox(
+                                label="Group multi-line sentences (॥ / ? / ! / gaps)",
+                                value=True,
+                            )
+                            show_frames = gr.Checkbox(
+                                label="Show subtle AR box borders",
+                                value=True,
+                            )
                             single_line = gr.Checkbox(
-                                label="Single cropped line (bypass CRAFT & sentence grouping)",
+                                label="Single cropped line (bypass line detector)",
                                 value=False,
                             )
+
                         run_btn = gr.Button("Translate In-Place", variant="primary", size="lg")
 
                     with gr.Column(scale=7, min_width=300):
-                        gr.HTML('<div class="ml-eyebrow">In-Place AR Translation Overlay</div>')
+                        gr.HTML('<div class="ml-eyebrow">In-Place AR Output</div>')
                         out_overlay = gr.Image(
                             show_label=False,
                             elem_classes=["ml-image-frame"],
                         )
                         out_stats = gr.HTML()
                         out_cards = gr.HTML(
-                            _render_empty_html("Snap a photo or upload an image, then tap Translate In-Place.")
+                            _render_empty_html("Snap a photo or upload an image (portrait or landscape), then tap Translate In-Place.")
                         )
+
+                show_trans.change(
+                    fn=lambda on: (
+                        gr.update(value="Translate In-Place" if on else "Extract Meetei Mayek"),
+                        gr.update(interactive=bool(on)),
+                    ),
+                    inputs=[show_trans],
+                    outputs=[run_btn, tgt_lang],
+                )
 
                 run_btn.click(
                     fn=app.run_lens,
-                    inputs=[in_img, tgt_lang, dec_mode, single_line],
+                    inputs=[
+                        in_img,
+                        tgt_lang,
+                        dec_mode,
+                        single_line,
+                        show_trans,
+                        orient_mode,
+                        group_sents,
+                        show_frames,
+                    ],
                     outputs=[out_overlay, out_cards, out_stats],
                 )
 
@@ -1345,21 +1616,37 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                             elem_classes=["ml-image-frame", "ml-live-cam"],
                             **img_cam_kwargs,
                         )
-                        with gr.Group(elem_classes=["ml-panel"]):
+                        with gr.Accordion("Live Settings", open=False, elem_classes=["ml-settings"]):
+                            live_show_trans = gr.Checkbox(
+                                label="Show translation (uncheck for instant OCR-only)",
+                                value=True,
+                            )
                             with gr.Row():
                                 live_lang = gr.Dropdown(
-                                    choices=[
-                                        ("English", "eng_Latn"),
-                                        ("Bengali Script (Manipuri)", "mni_Beng"),
-                                        ("Hindi", "hin_Deva"),
-                                    ],
+                                    choices=lang_choices,
                                     value="eng_Latn",
                                     label="Live Language",
                                 )
-                                live_show_ar = gr.Checkbox(
-                                    label="Render live AR snapshot",
-                                    value=False,
+                                live_orient = gr.Dropdown(
+                                    choices=orientation_choices,
+                                    value="auto",
+                                    label="Orientation",
                                 )
+                            live_group_sents = gr.Checkbox(
+                                label="Group multi-line sentences",
+                                value=True,
+                            )
+                            live_show_ar = gr.Checkbox(
+                                label="Render live AR snapshot",
+                                value=False,
+                            )
+                            live_min_conf = gr.Slider(
+                                minimum=0.30,
+                                maximum=0.90,
+                                value=0.45,
+                                step=0.05,
+                                label="Min recognition confidence",
+                            )
 
                     with gr.Column(scale=6, min_width=280):
                         gr.HTML('<div class="ml-eyebrow">Live Recognition Popup</div>')
@@ -1372,6 +1659,12 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
                             elem_classes=["ml-image-frame"],
                         )
 
+                live_show_trans.change(
+                    fn=lambda on: gr.update(interactive=bool(on)),
+                    inputs=[live_show_trans],
+                    outputs=[live_lang],
+                )
+
                 live_show_ar.change(
                     fn=lambda checked: gr.update(visible=bool(checked)),
                     inputs=[live_show_ar],
@@ -1380,7 +1673,16 @@ def build_ui(app: MayekLensPoC) -> gr.Blocks:
 
                 live_cam.stream(
                     fn=app.run_live_frame,
-                    inputs=[live_cam, live_lang, live_show_ar, live_state],
+                    inputs=[
+                        live_cam,
+                        live_lang,
+                        live_show_ar,
+                        live_state,
+                        live_show_trans,
+                        live_orient,
+                        live_group_sents,
+                        live_min_conf,
+                    ],
                     outputs=[live_hud, live_ar_img, live_state],
                     time_limit=None,
                     stream_every=1.2,
