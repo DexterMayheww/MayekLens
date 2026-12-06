@@ -15,8 +15,11 @@ REPORTS_DIR="${DRIVE_ROOT}/reports/v221"
 CKPT_V22="${DRIVE_ROOT}/checkpoints/phase22_v22/best.pt"
 CKPT_OUT="${DRIVE_ROOT}/checkpoints/phase221_v221"
 ONNX_OUT="${WORK_ROOT}/mobile_onnx_v221"
-CLIPPINGS_DIR="${DRIVE_ROOT}/clippings"
-DBNET_ONNX="${DRIVE_ROOT}/releases/mobile_onnx/dbnet_ppocrv4_int8.onnx"
+CLIPPINGS_DIR="${WORK_ROOT}/real_clippings"
+DBNET_ONNX="${DRIVE_ROOT}/releases/mobile_onnx_v22/dbnet_ppocrv4_int8.onnx"
+if [[ ! -f "${DBNET_ONNX}" ]]; then
+  DBNET_ONNX="${DRIVE_ROOT}/releases/mobile_onnx/dbnet_ppocrv4_int8.onnx"
+fi
 
 mkdir -p "${WORK_ROOT}" "${FONTS_DIR}" "${REPORTS_DIR}" "${CKPT_OUT}"
 cd "${REPO_DIR}"

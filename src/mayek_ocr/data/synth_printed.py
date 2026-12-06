@@ -463,6 +463,117 @@ def _split_script_runs(text: str) -> List[Tuple[str, bool]]:
     return runs
 
 
+def _cubic_bezier(
+    p0: Tuple[float, float],
+    p1: Tuple[float, float],
+    p2: Tuple[float, float],
+    p3: Tuple[float, float],
+    n: int = 18,
+) -> List[Tuple[float, float]]:
+    pts: List[Tuple[float, float]] = []
+    for i in range(n + 1):
+        t = i / n
+        u = 1.0 - t
+        x = u**3 * p0[0] + 3 * u**2 * t * p1[0] + 3 * u * t**2 * p2[0] + t**3 * p3[0]
+        y = u**3 * p0[1] + 3 * u**2 * t * p1[1] + 3 * u * t**2 * p2[1] + t**3 * p3[1]
+        pts.append((x, y))
+    return pts
+
+
+def _draw_thick_polyline(
+    draw: ImageDraw.ImageDraw,
+    pts: Sequence[Tuple[float, float]],
+    radius: float,
+    fill: int = 255,
+) -> None:
+    w = max(1, int(round(radius * 2)))
+    for (x0, y0), (x1, y1) in zip(pts[:-1], pts[1:]):
+        draw.line([(x0, y0), (x1, y1)], fill=fill, width=w)
+    r = radius * 0.94
+    for x, y in pts:
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=fill)
+
+
+def _draw_til_allograph_b(
+    mask_arr: np.ndarray,
+    x0: float,
+    baseline_y: float,
+    cap_h: float,
+    adv_w: float,
+    rng: random.Random,
+) -> None:
+    """Composite a 4x supersampled full-cap-height calligraphic Til (`ꯇ`) allograph onto `mask_arr`.
+
+    Real Manipuri newspaper print (Hueiyen Lanpao / Sangai Express) draws `ꯇ` at full cap height
+    with a sweeping bottom-left J-hook and a tall downward-curving right arch/teardrop, unlike the
+    shorter floating closed-circle `ꯇ` in Noto/Eeyek/RATHA99 TTFs.
+    """
+    ss = 4
+    w = max(8, int(round(adv_w)))
+    h = max(12, int(round(cap_h * 1.24)))
+    pad = max(4, int(round(cap_h * 0.16)))
+    cw, ch = (w + 2 * pad) * ss, (h + 2 * pad) * ss
+    tmp = Image.new("L", (cw, ch), 0)
+    d = ImageDraw.Draw(tmp)
+
+    ox = pad * ss
+    eff_cap_h = cap_h * rng.uniform(0.90, 1.04)
+    top_y = (pad + h - eff_cap_h) * ss
+    gw = w * ss * rng.uniform(0.90, 1.04)
+    gh = eff_cap_h * ss
+
+    stroke_r = max(1.8, eff_cap_h * rng.uniform(0.088, 0.138) * ss * 0.5)
+    hook_drop = rng.uniform(0.46, 0.78)
+    hook_in = rng.uniform(0.45, 0.66)
+    left_tail = rng.uniform(0.08, 0.18)
+    top_arch_y = rng.uniform(0.05, 0.13)
+
+    def _p(u: float, v: float) -> Tuple[float, float]:
+        return (ox + u * gw, top_y + v * gh)
+
+    # 1. Tall left J/S stem reaching full baseline
+    stem1 = _cubic_bezier(_p(left_tail, 0.82), _p(left_tail + 0.02, 1.00), _p(0.36, 0.98), _p(0.40, 0.66), 16)
+    stem2 = _cubic_bezier(_p(0.40, 0.66), _p(0.44, 0.38), _p(0.28, 0.20), _p(0.36, top_arch_y + 0.04), 16)
+    _draw_thick_polyline(d, stem1 + stem2[1:], stroke_r)
+
+    if rng.random() < 0.82:
+        kx, ky = _p(left_tail + 0.01, 0.80)
+        kr = stroke_r * rng.uniform(1.10, 1.38)
+        d.ellipse((kx - kr, ky - kr, kx + kr, ky + kr), fill=255)
+
+    # 2. Tall top-right arch curving over and dropping down into an open/teardrop right hook
+    arch1 = _cubic_bezier(
+        _p(0.36, top_arch_y + 0.04),
+        _p(0.48, top_arch_y - 0.06),
+        _p(0.91, top_arch_y + 0.02),
+        _p(0.87, hook_drop * 0.70),
+        18,
+    )
+    arch2 = _cubic_bezier(
+        _p(0.87, hook_drop * 0.70),
+        _p(0.85, hook_drop + 0.10),
+        _p(hook_in + 0.12, hook_drop + 0.08),
+        _p(hook_in, hook_drop - rng.uniform(0.06, 0.18)),
+        16,
+    )
+    _draw_thick_polyline(d, arch1 + arch2[1:], stroke_r * 0.96)
+
+    glyph = tmp.resize((w + 2 * pad, h + 2 * pad), Image.Resampling.LANCZOS)
+    arr_src = np.asarray(glyph, dtype=np.uint8)
+    px = int(round(x0)) - pad
+    py = int(round(baseline_y - cap_h)) - (pad + (h - int(round(cap_h))))
+    dst_h, dst_w = mask_arr.shape
+    src_h, src_w = arr_src.shape
+    x1_d, y1_d = max(0, px), max(0, py)
+    x2_d, y2_d = min(dst_w, px + src_w), min(dst_h, py + src_h)
+    if x2_d > x1_d and y2_d > y1_d:
+        sx1, sy1 = x1_d - px, y1_d - py
+        sx2, sy2 = sx1 + (x2_d - x1_d), sy1 + (y2_d - y1_d)
+        mask_arr[y1_d:y2_d, x1_d:x2_d] = np.maximum(
+            mask_arr[y1_d:y2_d, x1_d:x2_d], arr_src[sy1:sy2, sx1:sx2]
+        )
+
+
 def _render_text_ink_mask(
     runs: List[Tuple[str, bool]],
     mtei_font: ImageFont.FreeTypeFont,
@@ -470,6 +581,9 @@ def _render_text_ink_mask(
     pad_x: int,
     pad_top: int,
     pad_bot: int,
+    til_allograph_b: bool = False,
+    til_legacy_char: str = "f",
+    rng: Optional[random.Random] = None,
 ) -> np.ndarray:
     """Render mixed runs into a clean uint8 ink alpha mask (0=bg, 255=ink) aligned on one baseline."""
     dummy = Image.new("L", (32, 32), 0)
@@ -495,12 +609,39 @@ def _render_text_ink_mask(
 
     mask_img = Image.new("L", (cw, ch), 0)
     draw = ImageDraw.Draw(mask_img)
+
+    # Measure reference cap height & Til advance width if substituting calligraphic Allograph B
+    til_positions: List[Tuple[float, float]] = []
+    cap_h = 0.0
+    f_adv = 0.0
+    if til_allograph_b:
+        ref_bb = dd.textbbox((0, 0), "sKa_", font=mtei_font, anchor="ls")
+        cap_h = max(12.0, float(-ref_bb[1]))
+        f_adv = max(8.0, float(dd.textlength(til_legacy_char, font=mtei_font)))
+
     cursor_x = float(pad_x)
     for (seg, is_mtei), adv in zip(runs, seg_advances):
         fnt = mtei_font if (is_mtei or latin_font is None) else latin_font
-        draw.text((cursor_x, baseline_y), seg, font=fnt, fill=255, anchor="ls")
+        if til_allograph_b and is_mtei and til_legacy_char in seg:
+            local_x = cursor_x
+            parts = seg.split(til_legacy_char)
+            for p_idx, part in enumerate(parts):
+                if part:
+                    draw.text((local_x, baseline_y), part, font=fnt, fill=255, anchor="ls")
+                    local_x += float(dd.textlength(part, font=fnt))
+                if p_idx < len(parts) - 1:
+                    til_positions.append((local_x, f_adv))
+                    local_x += f_adv
+        else:
+            draw.text((cursor_x, baseline_y), seg, font=fnt, fill=255, anchor="ls")
         cursor_x += adv
-    return np.array(mask_img, dtype=np.uint8)
+
+    arr = np.array(mask_img, dtype=np.uint8)
+    if til_positions:
+        r_obj = rng if rng is not None else random.Random(42)
+        for tx, tadv in til_positions:
+            _draw_til_allograph_b(arr, tx, float(baseline_y), cap_h, tadv, r_obj)
+    return arr
 
 
 # ---------------------------------------------------------------------------
@@ -1007,6 +1148,7 @@ def render_synthetic_line(
     max_width: int = 768,
     font_specs: Optional[Sequence[FontSpec]] = None,
     bg_images: Optional[Sequence[Path]] = None,
+    force_til_allograph_b: Optional[bool] = None,
 ) -> Tuple[Image.Image, int]:
     """Render one Meetei Mayek line across Unicode or legacy fonts with realistic domain styling."""
     specs = list(font_specs) if font_specs is not None else build_font_specs(font_paths)
@@ -1069,6 +1211,16 @@ def render_synthetic_line(
     else:
         pad_top = rng.randint(12, 24)
         pad_bot = rng.randint(12, 22)
+    use_til_b = False
+    til_leg_ch = "f"
+    if spec.keymap is not None and not use_raqm and "\uabc7" in text:
+        til_leg_ch = spec.keymap.unicode_to_legacy.get("\uabc7", "f")
+        if force_til_allograph_b is not None:
+            use_til_b = bool(force_til_allograph_b)
+        else:
+            # 55% Hueiyen Lanpao calligraphic Allograph B / 45% standard RATHA99 Allograph A
+            use_til_b = rng.random() < 0.55
+
     ink_mask = _render_text_ink_mask(
         runs=runs,
         mtei_font=font,
@@ -1076,6 +1228,9 @@ def render_synthetic_line(
         pad_x=pad_x,
         pad_top=pad_top,
         pad_bot=pad_bot,
+        til_allograph_b=use_til_b,
+        til_legacy_char=til_leg_ch,
+        rng=rng,
     )
 
     return compose_styled_line(

@@ -68,10 +68,17 @@ TIL_LONSUM_REAL_WORDS: Tuple[str, ...] = (
     "ꯑꯣꯚꯔꯑꯣꯜ", "ꯆꯦꯝꯄꯤꯌꯟ", "ꯐꯨꯠꯕꯣꯜ", "ꯍꯧꯈꯤꯕ", "ꯋꯥꯔꯤ", "ꯋꯥꯍꯩ", "ꯋꯥꯈꯜ", "ꯋꯥꯔꯣꯜ",
 )
 
-# Direct minimal pairs contrasting 2-glyph `ꯇꯜ` vs single wide glyph `ꯋ` (identical surrounding context)
+# Direct minimal pairs contrasting `ꯇ`/`ꯇꯜ` vs `ꯋ` (both 2-glyph `ꯇꯜ` and calligraphic `ꯇ` -> `ꯋ`)
 TIL_VS_WAI_PAIRS: Tuple[Tuple[str, str], ...] = (
     ("ꯇꯜ", "ꯋ"),
     ("ꯇꯥꯏꯇꯜ", "ꯇꯥꯏꯋ"),
+    ("ꯇꯥꯏꯇꯜ", "ꯋꯥꯏꯇꯜ"),
+    ("ꯇꯤꯝ", "ꯋꯤꯝ"),
+    ("ꯇꯥꯜ", "ꯋꯥꯜ"),
+    ("ꯇꯥꯜꯀꯇꯣꯔ", "ꯋꯥꯜꯀꯇꯣꯔ"),
+    ("ꯇꯥ", "ꯋꯥ"),
+    ("ꯇꯤ", "ꯋꯤ"),
+    ("ꯇ꯭ꯔꯦꯅꯤꯡ", "ꯋ꯭ꯔꯦꯅꯤꯡ"),
     ("ꯍꯣꯁ꯭ꯄꯤꯇꯜ", "ꯍꯣꯁ꯭ꯄꯤꯋ"),
     ("ꯀꯦꯄꯤꯇꯜ", "ꯀꯦꯄꯤꯋ"),
     ("ꯗꯤꯖꯤꯇꯜ", "ꯗꯤꯖꯤꯋ"),
@@ -92,7 +99,7 @@ TIL_VS_WAI_PAIRS: Tuple[Tuple[str, str], ...] = (
     ("ꯇꯜꯅ", "ꯋꯅ"),
 )
 
-# Direct minimal pairs contrasting `ꯇ` (Til) vs `ꯈ` (Khou) across all vowels, Lonsums & real words
+# Direct minimal pairs contrasting `ꯇ` (Til) vs `ꯈ` (Khou) & `ꯗ` (Dil) across vowels, Lonsums & Apun conjuncts
 TIL_VS_KHOU_PAIRS: Tuple[Tuple[str, str], ...] = (
     ("ꯇꯥ", "ꯈꯥ"), ("ꯇꯤ", "ꯈꯤ"), ("ꯇꯨ", "ꯈꯨ"), ("ꯇꯦ", "ꯈꯦ"),
     ("ꯇꯣ", "ꯈꯣ"), ("ꯇꯩ", "ꯈꯩ"), ("ꯇꯧ", "ꯈꯧ"), ("ꯇꯪ", "ꯈꯪ"),
@@ -101,6 +108,9 @@ TIL_VS_KHOU_PAIRS: Tuple[Tuple[str, str], ...] = (
     ("ꯇꯝꯕ", "ꯈꯝꯕ"), ("ꯇꯥꯕ", "ꯈꯥꯕ"), ("ꯇꯧꯕ", "ꯈꯧꯕ"), ("ꯇꯤꯟꯕ", "ꯈꯤꯟꯕ"),
     ("ꯇꯨꯡꯗ", "ꯈꯨꯡꯗ"), ("ꯇꯥꯔꯤ", "ꯈꯥꯔꯤ"), ("ꯇꯥꯈꯤ", "ꯈꯥꯈꯤ"), ("ꯇꯔꯥ", "ꯈꯔꯥ"),
     ("ꯇꯔꯨꯛ", "ꯈꯔꯨꯛ"), ("ꯇꯔꯦꯠ", "ꯈꯔꯦꯠ"), ("ꯇꯤꯝ", "ꯈꯤꯝ"), ("ꯇꯥꯏꯇꯜ", "ꯈꯥꯏꯈꯜ"),
+    ("ꯁ꯭ꯇꯦꯗꯤꯌꯝ", "ꯁ꯭ꯈꯦꯗꯤꯌꯝ"), ("ꯁ꯭ꯇꯦ", "ꯁ꯭ꯈꯦ"), ("ꯇꯨꯔꯇꯨꯛ", "ꯈꯨꯔꯇꯨꯛ"),
+    ("ꯇꯤꯝ", "ꯗꯤꯝ"), ("ꯇꯤ", "ꯗꯤ"), ("ꯇꯥ", "ꯗꯥ"), ("ꯇꯨ", "ꯗꯨ"),
+    ("ꯇꯦ", "ꯗꯦ"), ("ꯇꯣ", "ꯗꯣ"), ("ꯇꯜ", "ꯗꯜ"), ("ꯂꯦꯇꯤꯆ꯭ꯌꯨꯗ", "ꯂꯦꯗꯤꯆ꯭ꯌꯨꯗ"),
 )
 
 # High-frequency real Manipuri words containing Unap (ꯨ) & Apun+Unap (꯭+C+ꯨ) for targeted v2.2 drills

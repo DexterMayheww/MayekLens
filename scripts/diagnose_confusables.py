@@ -33,6 +33,7 @@ from mayek_ocr.training.decode import compute_ocr_metrics
 from mayek_ocr.unicode_grammar import MeeteiMayekVocab
 
 TIL_LAIL = TIL_CHAR + LAI_LONSUM_CHAR
+DIL_CHAR = "\uabd7"
 STRESS_PROFILES = ("newsprint", "textbook_photo", "mv_subtitle", "clean_print")
 STRESS_PROFILE_WEIGHTS = (0.50, 0.20, 0.15, 0.15)
 
@@ -99,9 +100,12 @@ def align_confusions(ref: str, pred: str) -> Dict[str, int]:
         "til_total": ref.count(TIL_CHAR),
         "khou_total": ref.count(KHOU_CHAR),
         "wai_total": ref.count(WAI_CHAR),
+        "dil_total": ref.count(DIL_CHAR),
         "til_lail_total": ref.count(TIL_LAIL),
         "til_to_khou": 0,
         "khou_to_til": 0,
+        "til_to_wai": 0,
+        "til_to_dil": 0,
         "til_to_other": 0,
         "til_lail_to_wai": 0,
         "wai_to_til_lail": 0,
@@ -115,19 +119,27 @@ def align_confusions(ref: str, pred: str) -> Dict[str, int]:
             c = min(r_seg.count(WAI_CHAR), p_seg.count(TIL_LAIL))
             stats["wai_to_til_lail"] += c
 
-        # Character-level `ꯇ <-> ꯈ` substitutions
+        # Character-level `ꯇ <-> ꯈ`, `ꯇ -> ꯋ`, `ꯇ -> ꯗ` substitutions
         if len(r_seg) == len(p_seg):
             for rc, pc in zip(r_seg, p_seg):
                 if rc == TIL_CHAR and pc == KHOU_CHAR:
                     stats["til_to_khou"] += 1
                 elif rc == KHOU_CHAR and pc == TIL_CHAR:
                     stats["khou_to_til"] += 1
+                elif rc == TIL_CHAR and pc == WAI_CHAR:
+                    stats["til_to_wai"] += 1
+                elif rc == TIL_CHAR and pc == DIL_CHAR:
+                    stats["til_to_dil"] += 1
                 elif rc == TIL_CHAR and pc != TIL_CHAR:
                     stats["til_to_other"] += 1
         else:
             if TIL_CHAR in r_seg:
                 if KHOU_CHAR in p_seg and TIL_LAIL not in r_seg:
                     stats["til_to_khou"] += min(r_seg.count(TIL_CHAR), p_seg.count(KHOU_CHAR))
+                elif WAI_CHAR in p_seg and TIL_LAIL not in r_seg:
+                    stats["til_to_wai"] += min(r_seg.count(TIL_CHAR), p_seg.count(WAI_CHAR))
+                elif DIL_CHAR in p_seg and TIL_LAIL not in r_seg:
+                    stats["til_to_dil"] += min(r_seg.count(TIL_CHAR), p_seg.count(DIL_CHAR))
                 elif not (TIL_LAIL in r_seg and WAI_CHAR in p_seg):
                     stats["til_to_other"] += r_seg.count(TIL_CHAR)
             if KHOU_CHAR in r_seg and TIL_CHAR in p_seg:
@@ -155,6 +167,8 @@ def _summarize_stats(stats: Dict[str, int], preds: Sequence[str], refs: Sequence
         "rates": {
             "til_to_khou_pct": round(100.0 * stats["til_to_khou"] / til_tot, 3),
             "khou_to_til_pct": round(100.0 * stats["khou_to_til"] / khou_tot, 3),
+            "til_to_wai_pct": round(100.0 * stats["til_to_wai"] / til_tot, 3),
+            "til_to_dil_pct": round(100.0 * stats["til_to_dil"] / til_tot, 3),
             "til_to_other_pct": round(100.0 * stats["til_to_other"] / til_tot, 3),
             "til_lail_to_wai_pct": round(100.0 * stats["til_lail_to_wai"] / tl_tot, 3),
             "wai_to_til_lail_pct": round(100.0 * stats["wai_to_til_lail"] / wai_tot, 3),
@@ -232,8 +246,14 @@ def run_stress_suite(
     per_family: Dict[str, Any] = {}
     sample_errors: List[Dict[str, str]] = []
 
-    for fam in sorted(by_family.keys()):
-        fam_specs = by_family[fam]
+    eval_groups: List[Tuple[str, List, Optional[bool]]] = [
+        (fam, by_family[fam], False if fam in ("RATHA_Newspaper", "Rathayek_MV") else None)
+        for fam in sorted(by_family.keys())
+    ]
+    if "RATHA_Newspaper" in by_family:
+        eval_groups.append(("RATHA_Allograph_B", by_family["RATHA_Newspaper"], True))
+
+    for fam, fam_specs, force_b in eval_groups:
         fam_preds: List[str] = []
         fam_refs: List[str] = []
         fam_stats: Dict[str, int] = {}
@@ -247,6 +267,7 @@ def run_stress_suite(
                 rng=rng,
                 profile=profile,
                 font_specs=fam_specs,
+                force_til_allograph_b=force_b,
             )
             pred, conf = predict_fn(img)
             st = align_confusions(text, pred)
@@ -257,7 +278,15 @@ def run_stress_suite(
             overall_preds.append(pred)
             overall_refs.append(text)
 
-            if (st["til_lail_to_wai"] > 0 or st["til_to_khou"] > 0 or st["khou_to_til"] > 0 or st["wai_to_til_lail"] > 0) and len(sample_errors) < 30:
+            has_err = (
+                st["til_lail_to_wai"] > 0
+                or st["til_to_khou"] > 0
+                or st["til_to_wai"] > 0
+                or st["til_to_dil"] > 0
+                or st["khou_to_til"] > 0
+                or st["wai_to_til_lail"] > 0
+            )
+            if has_err and len(sample_errors) < 30:
                 sample_errors.append({
                     "family": fam,
                     "profile": profile,
@@ -348,18 +377,17 @@ def main() -> None:
     print(
         f"  OVERALL ({ov['n_lines']} lines): CharAcc={ov['char_acc']*100:.2f}% | "
         f"ꯇꯜ->ꯋ={ov['rates']['til_lail_to_wai_pct']:.2f}% ({ov['counts']['til_lail_to_wai']}/{ov['counts']['til_lail_total']}) | "
-        f"ꯋ->ꯇꯜ={ov['rates']['wai_to_til_lail_pct']:.2f}% | "
-        f"ꯇ->ꯈ={ov['rates']['til_to_khou_pct']:.2f}% ({ov['counts']['til_to_khou']}/{ov['counts']['til_total']}) | "
-        f"ꯈ->ꯇ={ov['rates']['khou_to_til_pct']:.2f}%"
+        f"ꯇ->ꯋ={ov['rates']['til_to_wai_pct']:.2f}% | ꯇ->ꯈ={ov['rates']['til_to_khou_pct']:.2f}% | "
+        f"ꯇ->ꯗ={ov['rates']['til_to_dil_pct']:.2f}% | ꯈ->ꯇ={ov['rates']['khou_to_til_pct']:.2f}% | "
+        f"ꯋ->ꯇꯜ={ov['rates']['wai_to_til_lail_pct']:.2f}%"
     )
     for fam, fdata in stress["by_family"].items():
         r = fdata["rates"]
-        c = fdata["counts"]
         print(
             f"  - {fam:20s}: Acc={fdata['char_acc']*100:.2f}% | "
-            f"ꯇꯜ->ꯋ={r['til_lail_to_wai_pct']:.2f}% ({c['til_lail_to_wai']}/{c['til_lail_total']}) | "
-            f"ꯇ->ꯈ={r['til_to_khou_pct']:.2f}% ({c['til_to_khou']}/{c['til_total']}) | "
-            f"ꯈ->ꯇ={r['khou_to_til_pct']:.2f}% | ꯋ->ꯇꯜ={r['wai_to_til_lail_pct']:.2f}%"
+            f"ꯇꯜ->ꯋ={r['til_lail_to_wai_pct']:.2f}% | ꯇ->ꯋ={r['til_to_wai_pct']:.2f}% | "
+            f"ꯇ->ꯈ={r['til_to_khou_pct']:.2f}% | ꯇ->ꯗ={r['til_to_dil_pct']:.2f}% | "
+            f"ꯈ->ꯇ={r['khou_to_til_pct']:.2f}%"
         )
 
     if args.clippings_dir is not None and args.clippings_dir.exists() and args.dbnet_onnx is not None and args.dbnet_onnx.exists():

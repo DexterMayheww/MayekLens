@@ -22,9 +22,10 @@ from mayek_ocr.unicode_grammar import BLANK_ID, BOS_ID, EOS_ID, MASK_ID, PAD_ID,
 # Visually confusable Meetei Mayek glyph neighborhoods for OrthoRefine-2D denoising supervision.
 # Each list has length 4 so sampling is 100% vectorized on GPU with zero CPU sync.
 VISUAL_CONFUSABLE_NEIGHBORS: Dict[str, Tuple[str, str, str, str]] = {
-    "\uabc7": ("\uabc8", "\uabcb", "\uabca", "\uabc8"),  # ꯇ -> ꯈ, ꯋ, ꯊ, ꯈ
+    "\uabc7": ("\uabc8", "\uabcb", "\uabd7", "\uabca"),  # ꯇ -> ꯈ, ꯋ, ꯗ, ꯊ
     "\uabc8": ("\uabc7", "\uabcb", "\uabca", "\uabc7"),  # ꯈ -> ꯇ, ꯋ, ꯊ, ꯇ
-    "\uabcb": ("\uabc7", "\uabc8", "\uabc2", "\uabc7"),  # ꯋ -> ꯇ, ꯈ, ꯂ, ꯇ
+    "\uabcb": ("\uabc7", "\uabc8", "\uabd7", "\uabc7"),  # ꯋ -> ꯇ, ꯈ, ꯗ, ꯇ
+    "\uabd7": ("\uabc7", "\uabcb", "\uabc8", "\uabca"),  # ꯗ -> ꯇ, ꯋ, ꯈ, ꯊ
     "\uabca": ("\uabc7", "\uabc8", "\uabd7", "\uabc7"),  # ꯊ -> ꯇ, ꯈ, ꯗ, ꯇ
     "\uabdc": ("\uabe0", "\uabdd", "\uabdf", "\uabdb"),  # ꯜ -> ꯠ, ꯝ, ꯟ, ꯛ
     "\uabe0": ("\uabdc", "\uabdb", "\uabde", "\uabdc"),  # ꯠ -> ꯜ, ꯛ, ꯞ, ꯜ
