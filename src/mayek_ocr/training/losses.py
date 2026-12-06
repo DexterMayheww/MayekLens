@@ -19,6 +19,19 @@ import torch.nn.functional as F
 
 from mayek_ocr.unicode_grammar import BLANK_ID, BOS_ID, EOS_ID, MASK_ID, PAD_ID, MeeteiMayekVocab
 
+# Visually confusable Meetei Mayek glyph neighborhoods for OrthoRefine-2D denoising supervision.
+# Each list has length 4 so sampling is 100% vectorized on GPU with zero CPU sync.
+VISUAL_CONFUSABLE_NEIGHBORS: Dict[str, Tuple[str, str, str, str]] = {
+    "\uabc7": ("\uabc8", "\uabcb", "\uabca", "\uabc8"),  # ꯇ -> ꯈ, ꯋ, ꯊ, ꯈ
+    "\uabc8": ("\uabc7", "\uabcb", "\uabca", "\uabc7"),  # ꯈ -> ꯇ, ꯋ, ꯊ, ꯇ
+    "\uabcb": ("\uabc7", "\uabc8", "\uabc2", "\uabc7"),  # ꯋ -> ꯇ, ꯈ, ꯂ, ꯇ
+    "\uabca": ("\uabc7", "\uabc8", "\uabd7", "\uabc7"),  # ꯊ -> ꯇ, ꯈ, ꯗ, ꯇ
+    "\uabdc": ("\uabe0", "\uabdd", "\uabdf", "\uabdb"),  # ꯜ -> ꯠ, ꯝ, ꯟ, ꯛ
+    "\uabe0": ("\uabdc", "\uabdb", "\uabde", "\uabdc"),  # ꯠ -> ꯜ, ꯛ, ꯞ, ꯜ
+    "\uabdd": ("\uabdc", "\uabdf", "\uabde", "\uabdc"),  # ꯝ -> ꯜ, ꯟ, ꯞ, ꯜ
+    "\uabdf": ("\uabdc", "\uabdd", "\uabe1", "\uabdc"),  # ꯟ -> ꯜ, ꯝ, ꯡ, ꯜ
+}
+
 
 class MayekMultiTaskLoss(nn.Module):
     def __init__(
@@ -57,6 +70,19 @@ class MayekMultiTaskLoss(nn.Module):
         for tid in vocab.diacritic_ids:
             diac_mask[tid] = True
         self.register_buffer("diacritic_mask", diac_mask)
+
+        # Precomputed GPU lookup table for visual-confusable substitutions in OrthoRefine-2D
+        conf_tbl = torch.zeros((vocab.vocab_size, 4), dtype=torch.long)
+        has_conf = torch.zeros(vocab.vocab_size, dtype=torch.bool)
+        for ch, nbrs in VISUAL_CONFUSABLE_NEIGHBORS.items():
+            tid = vocab.token_to_id.get(ch)
+            if tid is None:
+                continue
+            n_ids = [vocab.token_to_id.get(nc, tid) for nc in nbrs]
+            conf_tbl[tid] = torch.tensor(n_ids, dtype=torch.long)
+            has_conf[tid] = True
+        self.register_buffer("confusable_table", conf_tbl)
+        self.register_buffer("has_confusable", has_conf)
 
     def _safe_ctc(
         self,
@@ -110,14 +136,18 @@ class MayekMultiTaskLoss(nn.Module):
                 mask[empty_rows, first_pos] = True
 
             corrupted = seq_ids.clone()
-            # 85% [MASK], 15% random substitution (simulates CTC substitution errors!)
+            # 85% [MASK], 15% substitution (50% visual-confusable neighbor when available, 50% uniform random)
             sub_rand = torch.rand(seq_ids.shape, device=device)
             use_mask = mask & (sub_rand < 0.85)
             use_sub = mask & (sub_rand >= 0.85)
             corrupted[use_mask] = MASK_ID
             if bool(use_sub.any()):
                 rand_toks = torch.randint(5, self.vocab.vocab_size, seq_ids.shape, device=device)
-                corrupted[use_sub] = rand_toks[use_sub]
+                conf_pick = torch.randint(0, self.confusable_table.shape[1], seq_ids.shape, device=device)
+                conf_toks = self.confusable_table[seq_ids, conf_pick]
+                use_conf = self.has_confusable[seq_ids] & (torch.rand(seq_ids.shape, device=device) < 0.50)
+                sub_toks = torch.where(use_conf, conf_toks, rand_toks)
+                corrupted[use_sub] = sub_toks[use_sub]
             return corrupted, seq_ids, "bidirectional", mask
 
         if mode_bucket == 1:

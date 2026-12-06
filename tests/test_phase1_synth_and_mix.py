@@ -228,3 +228,72 @@ def test_corpus_builder_v22_preserves_cheikhei_and_apun_unap_drills():
     apun_drills = generate_apun_unap_drills(vocab, count=60, seed=42)
     assert len(apun_drills) >= 50
     assert any((APUN_CHAR in ln and UNAP_CHAR in ln) for ln in apun_drills)
+
+
+def test_til_confusable_drills_cover_til_lail_wai_khou_and_all_lonsums(tmp_path: Path):
+    from mayek_ocr.data.corpus_builder import (
+        KHOU_CHAR,
+        LAI_LONSUM_CHAR,
+        TIL_CHAR,
+        WAI_CHAR,
+        build_ocr_corpus,
+        generate_til_confusable_drills,
+    )
+    from mayek_ocr.unicode_grammar import LONSUM_MAYEK, MeeteiMayekVocab
+
+    vocab = MeeteiMayekVocab()
+    drills = generate_til_confusable_drills(vocab, count=200, seed=2042)
+    assert len(drills) >= 180
+    for ln in drills:
+        ok, err = vocab.validate_orthotactics(ln)
+        assert ok, f"Invalid orthotactics in til drill: {ln!r} ({err})"
+
+    assert any((TIL_CHAR + LAI_LONSUM_CHAR) in ln and WAI_CHAR in ln for ln in drills)
+    assert any(TIL_CHAR in ln and KHOU_CHAR in ln for ln in drills)
+    joined = "\n".join(drills)
+    for lonsum_ch, _ in LONSUM_MAYEK:
+        assert (TIL_CHAR + lonsum_ch) in joined, f"Missing Til + {lonsum_ch!r} drill"
+
+    train_p, val_p = build_ocr_corpus(
+        tmp_path / "corpus",
+        target_train=120,
+        target_val=30,
+        rare_drill_ratio=0.18,
+        apun_unap_ratio=0.09,
+        til_drill_ratio=0.15,
+        use_hf=False,
+        seed=42,
+    )
+    train_lines = train_p.read_text(encoding="utf-8").splitlines()
+    assert len(train_lines) == 120
+    assert any((TIL_CHAR + LAI_LONSUM_CHAR) in ln for ln in train_lines)
+
+
+def test_confusable_loss_and_diagnostic_alignment():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from diagnose_confusables import align_confusions
+
+    st = align_confusions("ꯇꯥꯏꯇꯜ ꯇꯥꯈꯤ ꯋꯥꯔꯤ", "ꯇꯥꯏꯋ ꯈꯥꯇꯤ ꯇꯜꯥꯔꯤ")
+    assert st["til_lail_to_wai"] == 1
+    assert st["til_to_khou"] == 1
+    assert st["khou_to_til"] == 1
+    assert st["wai_to_til_lail"] == 1
+
+    torch = pytest.importorskip("torch")
+    from mayek_ocr.training.losses import MayekMultiTaskLoss
+    from mayek_ocr.unicode_grammar import BOS_ID, EOS_ID, MeeteiMayekVocab
+
+    vocab = MeeteiMayekVocab()
+    crit = MayekMultiTaskLoss(vocab)
+    assert bool(crit.has_confusable[vocab.token_to_id["ꯇ"]])
+    assert bool(crit.has_confusable[vocab.token_to_id["ꯈ"]])
+    assert bool(crit.has_confusable[vocab.token_to_id["ꯋ"]])
+    assert bool(crit.has_confusable[vocab.token_to_id["ꯜ"]])
+
+    ids = [BOS_ID] + vocab.encode("ꯇꯥꯏꯇꯜ ꯇꯥꯈꯤ ꯋꯥꯔꯤ ꯈꯪꯂꯤ") + [EOS_ID]
+    seq = torch.tensor([ids, ids], dtype=torch.long)
+    corrupted, target, mode, mask = crit.make_refine_inputs(seq, step=0)
+    assert mode == "bidirectional"
+    assert corrupted.shape == seq.shape
+    assert target.shape == seq.shape
+    assert mask is not None and bool(mask.any())

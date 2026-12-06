@@ -507,11 +507,17 @@ def _render_text_ink_mask(
 # Universal Shape Generalization (Applied to Ink Mask BEFORE Compositing)
 # ---------------------------------------------------------------------------
 
-def _apply_morph_stroke_weight(mask: np.ndarray, rng: random.Random, prob: float = 0.55) -> np.ndarray:
+def _apply_morph_stroke_weight(
+    mask: np.ndarray,
+    rng: random.Random,
+    prob: float = 0.55,
+    allow_heavy_dilate: bool = True,
+) -> np.ndarray:
     """Randomly erode (hairline newsprint) or dilate (heavy display/ink-bleed) glyph strokes.
 
     Strictly caps erosion at 2x2 so tiny 2px Cheitap dots (Unap ꯨ, Nung ꯪ) and punctuation (`,`, `.`, `:`)
-    are never wiped out on 32-44px renders.
+    are never wiped out on 32-44px renders, and caps dilation to 2x2 on small newsprint font sizes so
+    narrow glyph loops (e.g. Til ꯇ vs Khou ꯈ) and tight `ꯇꯜ` gaps are not welded into solid blobs.
     """
     if rng.random() >= prob:
         return mask
@@ -522,7 +528,7 @@ def _apply_morph_stroke_weight(mask: np.ndarray, rng: random.Random, prob: float
         if int((out > 40).sum()) < max(16, int((mask > 40).sum() * 0.35)):
             return mask
         return out
-    k = rng.choice([2, 3])
+    k = rng.choice([2, 3]) if allow_heavy_dilate else 2
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
     return cv2.dilate(mask, kernel, iterations=1)
 
@@ -580,7 +586,12 @@ def _apply_elastic_stroke_warp(
     return cv2.remap(mask, grid_x + dx, grid_y + dy, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
 
 
-def apply_shape_generalization(mask: np.ndarray, rng: random.Random, profile: str) -> np.ndarray:
+def apply_shape_generalization(
+    mask: np.ndarray,
+    rng: random.Random,
+    profile: str,
+    allow_heavy_dilate: bool = True,
+) -> np.ndarray:
     """Apply font-invariance shape transforms tuned to the target domain profile."""
     if profile == "clean_print":
         # Light stretch only so clean Noto/Eeyek baseline remains crisp
@@ -589,21 +600,22 @@ def apply_shape_generalization(mask: np.ndarray, rng: random.Random, profile: st
         return mask
 
     if profile == "newsprint":
-        mask = _apply_morph_stroke_weight(mask, rng, prob=0.70)
-        mask = _apply_aspect_stretch(mask, rng, x_range=(0.65, 0.96), y_range=(0.90, 1.12))
+        mask = _apply_morph_stroke_weight(mask, rng, prob=0.70, allow_heavy_dilate=allow_heavy_dilate)
+        # Cover both condensed newsprint columns (0.68..0.95) and true unstretched camera aspect (0.95..1.04)
+        mask = _apply_aspect_stretch(mask, rng, x_range=(0.68, 1.04), y_range=(0.90, 1.12))
         mask = _apply_italic_shear(mask, rng, max_deg=12.0, prob=0.40)
         mask = _apply_elastic_stroke_warp(mask, rng, alpha_range=(1.0, 2.3), prob=0.65)
         return mask
 
     if profile == "mv_subtitle":
-        mask = _apply_morph_stroke_weight(mask, rng, prob=0.55)
+        mask = _apply_morph_stroke_weight(mask, rng, prob=0.55, allow_heavy_dilate=allow_heavy_dilate)
         mask = _apply_aspect_stretch(mask, rng, x_range=(0.82, 1.35), y_range=(0.88, 1.15))
         mask = _apply_italic_shear(mask, rng, max_deg=15.0, prob=0.55)
         mask = _apply_elastic_stroke_warp(mask, rng, alpha_range=(0.9, 2.2), prob=0.55)
         return mask
 
     # textbook_photo & signboard_wild
-    mask = _apply_morph_stroke_weight(mask, rng, prob=0.45)
+    mask = _apply_morph_stroke_weight(mask, rng, prob=0.45, allow_heavy_dilate=allow_heavy_dilate)
     mask = _apply_aspect_stretch(mask, rng, x_range=(0.75, 1.25), y_range=(0.90, 1.10))
     mask = _apply_italic_shear(mask, rng, max_deg=10.0, prob=0.35)
     mask = _apply_elastic_stroke_warp(mask, rng, alpha_range=(0.8, 1.8), prob=0.45)
@@ -884,6 +896,7 @@ def compose_styled_line(
     max_width: int = 768,
     bg_images: Optional[Sequence[Path]] = None,
     domain_override: Optional[int] = None,
+    allow_heavy_dilate: bool = True,
 ) -> Tuple[Image.Image, int]:
     """Turn any uint8 ink mask (0=bg, 255=ink) into a realistic target-height RGB OCR line.
 
@@ -892,7 +905,9 @@ def compose_styled_line(
     domain_id = domain_override if domain_override is not None else PROFILE_TO_DOMAIN.get(profile, DOMAIN_TEXTBOOK)
 
     # 1. Universal shape generalization on ink mask before compositing
-    warped_mask = apply_shape_generalization(ink_mask, rng, profile=profile)
+    warped_mask = apply_shape_generalization(
+        ink_mask, rng, profile=profile, allow_heavy_dilate=allow_heavy_dilate
+    )
 
     # 2. Domain-specific compositing
     if profile == "mv_subtitle":
@@ -995,10 +1010,18 @@ def render_synthetic_line(
 ) -> Tuple[Image.Image, int]:
     """Render one Meetei Mayek line across Unicode or legacy fonts with realistic domain styling."""
     specs = list(font_specs) if font_specs is not None else build_font_specs(font_paths)
+    has_apun_unap = "\uabed" in text and "\uabe8" in text
+    has_til_confusable = ("\uabc7\uabdc" in text) or (
+        "\uabc7" in text and ("\uabc8" in text or "\uabcb" in text)
+    )
     # Give Noto Sans Meetei Mayek 55% weight on Apun+Unap lines so all 8 Noto weights learn the tight glyph collision
-    if ("\uabed" in text and "\uabe8" in text) and rng.random() < 0.55:
+    if has_apun_unap and rng.random() < 0.55:
         noto_specs = [s for s in specs if s.family == "NotoSansMeeteiMayek"]
         spec = rng.choice(noto_specs) if noto_specs else sample_balanced_font(specs, rng)
+    # Give condensed legacy fonts (RATHA_Newspaper / Rathayek_MV) 55% weight on Til/Til+LaiL confusable drills
+    elif has_til_confusable and rng.random() < 0.55:
+        ratha_specs = [s for s in specs if s.family in ("RATHA_Newspaper", "Rathayek_MV")]
+        spec = sample_balanced_font(ratha_specs, rng) if ratha_specs else sample_balanced_font(specs, rng)
     else:
         spec = sample_balanced_font(specs, rng)
 
@@ -1035,10 +1058,14 @@ def render_synthetic_line(
             latin_font = font_cache[lkey]
 
     pad_x = rng.randint(12, 22)
-    if profile == "newsprint" and rng.random() < 0.45:
+    if profile == "newsprint" and rng.random() < 0.40:
         # Tight vertical crops matching real densely stacked Hueiyen Lanpao newsprint lines
         pad_top = rng.randint(4, 12)
         pad_bot = rng.randint(4, 12)
+    elif profile == "newsprint":
+        # Realistic DBNet headroom crops (`pad_top=0.24*h`, `pad_bot=0.28*h` -> ~32-42px effective glyph height in H=64)
+        pad_top = rng.randint(10, 22)
+        pad_bot = rng.randint(10, 24)
     else:
         pad_top = rng.randint(12, 24)
         pad_bot = rng.randint(12, 22)
@@ -1058,6 +1085,7 @@ def render_synthetic_line(
         target_height=target_height,
         max_width=max_width,
         bg_images=bg_images,
+        allow_heavy_dilate=not (profile == "newsprint" and font_size <= 32),
     )
 
 

@@ -53,7 +53,55 @@ IMPHAL_SEED_LINES: List[str] = [
 ]
 
 _PARA_SPLIT_RE = re.compile(r"[\n\r\t]+")
-UNAP_CHAR = "\uabe8"  # ꯨ
+UNAP_CHAR = "\uabe8"       # ꯨ
+TIL_CHAR = "\uabc7"        # ꯇ
+KHOU_CHAR = "\uabc8"       # ꯈ
+WAI_CHAR = "\uabcb"        # ꯋ
+LAI_LONSUM_CHAR = "\uabdc" # ꯜ
+
+# High-frequency real Manipuri words containing Til (ꯇ), Til+Lai Lonsum (ꯇꯜ), Wai (ꯋ), and Khou (ꯈ)
+TIL_LONSUM_REAL_WORDS: Tuple[str, ...] = (
+    "ꯇꯥꯏꯇꯜ", "ꯍꯣꯁ꯭ꯄꯤꯇꯜ", "ꯀꯦꯄꯤꯇꯜ", "ꯗꯤꯖꯤꯇꯜ", "ꯇꯣꯇꯜ", "ꯃꯦꯇꯜ", "ꯄꯣꯔꯇꯜ",
+    "ꯇꯜ", "ꯇꯜꯂꯤ", "ꯇꯜꯂꯕ", "ꯇꯜꯂꯛꯄ", "ꯇꯜꯂꯦ", "ꯇꯜꯂꯨ", "ꯇꯜꯒꯤ", "ꯇꯜꯗ",
+    "ꯇꯝꯕ", "ꯇꯝꯐꯝ", "ꯇꯝꯂꯤ", "ꯇꯟꯕ", "ꯇꯛꯄ", "ꯇꯞꯅ", "ꯇꯠꯄ", "ꯇꯡꯈꯥꯏ",
+    "ꯇꯤꯝ", "ꯇꯔꯥ", "ꯇꯔꯨꯛ", "ꯇꯔꯦꯠ", "ꯇꯨꯡꯗ", "ꯇꯧꯕ", "ꯇꯥꯕ", "ꯇꯥꯔꯤ", "ꯇꯥꯈꯤ",
+    "ꯑꯣꯚꯔꯑꯣꯜ", "ꯆꯦꯝꯄꯤꯌꯟ", "ꯐꯨꯠꯕꯣꯜ", "ꯍꯧꯈꯤꯕ", "ꯋꯥꯔꯤ", "ꯋꯥꯍꯩ", "ꯋꯥꯈꯜ", "ꯋꯥꯔꯣꯜ",
+)
+
+# Direct minimal pairs contrasting 2-glyph `ꯇꯜ` vs single wide glyph `ꯋ` (identical surrounding context)
+TIL_VS_WAI_PAIRS: Tuple[Tuple[str, str], ...] = (
+    ("ꯇꯜ", "ꯋ"),
+    ("ꯇꯥꯏꯇꯜ", "ꯇꯥꯏꯋ"),
+    ("ꯍꯣꯁ꯭ꯄꯤꯇꯜ", "ꯍꯣꯁ꯭ꯄꯤꯋ"),
+    ("ꯀꯦꯄꯤꯇꯜ", "ꯀꯦꯄꯤꯋ"),
+    ("ꯗꯤꯖꯤꯇꯜ", "ꯗꯤꯖꯤꯋ"),
+    ("ꯇꯣꯇꯜ", "ꯇꯣꯋ"),
+    ("ꯃꯦꯇꯜ", "ꯃꯦꯋ"),
+    ("ꯇꯜꯂꯤ", "ꯋꯂꯤ"),
+    ("ꯇꯜꯂꯕ", "ꯋꯕ"),
+    ("ꯃꯇꯜ", "ꯃꯋ"),
+    ("ꯑꯇꯜ", "ꯑꯋ"),
+    ("ꯀꯇꯜ", "ꯀꯋ"),
+    ("ꯁꯇꯜ", "ꯁꯋ"),
+    ("ꯂꯇꯜ", "ꯂꯋ"),
+    ("ꯄꯇꯜ", "ꯄꯋ"),
+    ("ꯅꯇꯜ", "ꯅꯋ"),
+    ("ꯍꯇꯜ", "ꯍꯋ"),
+    ("ꯇꯜꯗ", "ꯋꯗ"),
+    ("ꯇꯜꯒꯤ", "ꯋꯒꯤ"),
+    ("ꯇꯜꯅ", "ꯋꯅ"),
+)
+
+# Direct minimal pairs contrasting `ꯇ` (Til) vs `ꯈ` (Khou) across all vowels, Lonsums & real words
+TIL_VS_KHOU_PAIRS: Tuple[Tuple[str, str], ...] = (
+    ("ꯇꯥ", "ꯈꯥ"), ("ꯇꯤ", "ꯈꯤ"), ("ꯇꯨ", "ꯈꯨ"), ("ꯇꯦ", "ꯈꯦ"),
+    ("ꯇꯣ", "ꯈꯣ"), ("ꯇꯩ", "ꯈꯩ"), ("ꯇꯧ", "ꯈꯧ"), ("ꯇꯪ", "ꯈꯪ"),
+    ("ꯇꯜ", "ꯈꯜ"), ("ꯇꯝ", "ꯈꯝ"), ("ꯇꯟ", "ꯈꯟ"), ("ꯇꯛ", "ꯈꯛ"),
+    ("ꯇꯠ", "ꯈꯠ"), ("ꯇꯞ", "ꯈꯞ"), ("ꯇꯡ", "ꯈꯡ"), ("ꯇꯢ", "ꯈꯢ"),
+    ("ꯇꯝꯕ", "ꯈꯝꯕ"), ("ꯇꯥꯕ", "ꯈꯥꯕ"), ("ꯇꯧꯕ", "ꯈꯧꯕ"), ("ꯇꯤꯟꯕ", "ꯈꯤꯟꯕ"),
+    ("ꯇꯨꯡꯗ", "ꯈꯨꯡꯗ"), ("ꯇꯥꯔꯤ", "ꯈꯥꯔꯤ"), ("ꯇꯥꯈꯤ", "ꯈꯥꯈꯤ"), ("ꯇꯔꯥ", "ꯈꯔꯥ"),
+    ("ꯇꯔꯨꯛ", "ꯈꯔꯨꯛ"), ("ꯇꯔꯦꯠ", "ꯈꯔꯦꯠ"), ("ꯇꯤꯝ", "ꯈꯤꯝ"), ("ꯇꯥꯏꯇꯜ", "ꯈꯥꯏꯈꯜ"),
+)
 
 # High-frequency real Manipuri words containing Unap (ꯨ) & Apun+Unap (꯭+C+ꯨ) for targeted v2.2 drills
 UNAP_REAL_WORDS: Tuple[str, ...] = (
@@ -203,6 +251,111 @@ def generate_apun_unap_drills(
                     words.append(w)
                 else:
                     words.append(rng.choice(UNAP_REAL_WORDS))
+
+        line = " ".join(words[:7])
+        if rng.random() < 0.30:
+            line += CHEIKHEI_CHAR
+        line = vocab.repair_orthotactics(line)
+        if 3 <= len(line) <= 72:
+            drills.append(line)
+    return drills
+
+
+def generate_til_confusable_drills(
+    vocab: MeeteiMayekVocab,
+    count: int = 3500,
+    seed: int = 2042,
+) -> List[str]:
+    """Generate targeted contrastive minimal-pair drills resolving `ꯇꯜ -> ꯋ` and `ꯇ -> ꯈ`
+    confusions across condensed RATHA99 newsprint and all Unicode fonts."""
+    rng = random.Random(seed)
+    mapis = [c for c, _ in MAPI_MAYEK]
+    lonsums = [c for c, _ in LONSUM_MAYEK]
+    cheitaps = [c for c, _ in CHEITAP_VOCALIC]
+    digits = [c for c, _ in CHEISHING_MAYEK]
+    til_apun_starts = ("ꯁ꯭ꯇ", "ꯇ꯭ꯔ", "ꯇ꯭ꯂ", "ꯄ꯭ꯇ", "ꯀ꯭ꯇ", "ꯅ꯭ꯇ", "ꯃ꯭ꯇ", "ꯂ꯭ꯇ")
+    wai_real = ("ꯋꯥ", "ꯋꯥꯔꯤ", "ꯋꯥꯍꯩ", "ꯋꯥꯈꯜ", "ꯋꯥꯔꯣꯜ", "ꯋꯥꯔꯦꯞ", "ꯑꯋꯥꯕ", "ꯋꯥꯏ", "ꯋꯦꯁ꯭ꯠ")
+
+    drills: List[str] = []
+    for i in range(count):
+        words: List[str] = []
+        mode = i % 4
+
+        if mode == 0:
+            # Direct same-line contrastive `ꯇꯜ` vs `ꯋ` minimal pairs + real `ꯇꯜ` words
+            for _ in range(rng.randint(2, 3)):
+                w_tl, w_w = rng.choice(TIL_VS_WAI_PAIRS)
+                if rng.random() < 0.5:
+                    words.extend([w_tl, w_w])
+                else:
+                    words.extend([w_w, w_tl])
+            if rng.random() < 0.55:
+                words.append(rng.choice(TIL_LONSUM_REAL_WORDS))
+        elif mode == 1:
+            # Direct same-line contrastive `ꯇ` vs `ꯈ` minimal pairs (same vowel/coda context)
+            for _ in range(rng.randint(2, 4)):
+                w_t, w_k = rng.choice(TIL_VS_KHOU_PAIRS)
+                if rng.random() < 0.5:
+                    words.extend([w_t, w_k])
+                else:
+                    words.extend([w_k, w_t])
+        elif mode == 2:
+            # Exhaustive `ꯇ` + all 8 Lonsums, all 7 Cheitaps, & Apun conjuncts contrasted with `ꯋ` & `ꯈ`
+            for _ in range(rng.randint(3, 6)):
+                r = rng.random()
+                if r < 0.35:
+                    # `ꯇ` + Lonsum (heavily weighting `ꯜ`, plus all 8 Lonsums)
+                    lon = LAI_LONSUM_CHAR if rng.random() < 0.45 else rng.choice(lonsums)
+                    pref = rng.choice(mapis) if rng.random() < 0.40 else ""
+                    w = pref + TIL_CHAR + lon
+                    if rng.random() < 0.35:
+                        w += rng.choice(("ꯒꯤ", "ꯗ", "ꯅ", "ꯂꯤ", "ꯕ"))
+                    words.append(w)
+                elif r < 0.60:
+                    # `ꯇ` + Cheitap (+ optional Nung/Lonsum)
+                    w = TIL_CHAR + rng.choice(cheitaps)
+                    if rng.random() < 0.25:
+                        w += NUNG_CHAR
+                    if rng.random() < 0.45:
+                        w += rng.choice(lonsums)
+                    words.append(w)
+                elif r < 0.75:
+                    # Apun conjunct containing `ꯇ`
+                    w = rng.choice(til_apun_starts)
+                    if rng.random() < 0.65:
+                        w += rng.choice(cheitaps)
+                    if rng.random() < 0.45:
+                        w += rng.choice(lonsums)
+                    words.append(w)
+                elif r < 0.88:
+                    # Contrast with `ꯋ` + Cheitap/real word
+                    words.append(rng.choice(wai_real) if rng.random() < 0.6 else (WAI_CHAR + rng.choice(cheitaps)))
+                else:
+                    # Contrast with `ꯈ` + Cheitap/Lonsum
+                    w = KHOU_CHAR + (rng.choice(cheitaps) if rng.random() < 0.6 else "")
+                    if rng.random() < 0.5:
+                        w += rng.choice(lonsums)
+                    words.append(w)
+        else:
+            # Mode 3: Authentic Manipuri newspaper clauses mixing `ꯇ`, `ꯇꯜ`, `ꯋ`, `ꯈ`, numbers & `꯫`
+            num = "".join(rng.choices(digits, k=rng.randint(1, 3)))
+            w1 = rng.choice(("ꯇꯥꯏꯇꯜ", "ꯍꯣꯁ꯭ꯄꯤꯇꯜ", "ꯀꯦꯄꯤꯇꯜ", "ꯗꯤꯖꯤꯇꯜ", "ꯇꯣꯇꯜ", "ꯇꯜꯂꯤ", "ꯇꯜꯂꯕ"))
+            w2 = rng.choice(TIL_LONSUM_REAL_WORDS)
+            w3 = rng.choice(wai_real)
+            w4 = rng.choice(("ꯍꯧꯈꯤꯕ", "ꯇꯥꯈꯤ", "ꯈꯪꯂꯤ", "ꯈꯨꯠ", "ꯈ꯭ꯋꯥꯏꯗꯒꯤ", "ꯇꯝꯕ", "ꯇꯤꯝ"))
+            templates = [
+                f"ꯑꯣꯚꯔꯑꯣꯜ ꯇꯤꯝ ꯆꯦꯝꯄꯤꯌꯟꯒꯤ {w1} {w2} {num}",
+                f"{w2}, {w1} ꯑꯃꯁꯨꯡ {w3} {w4}",
+                f"{w4} {w1} {num} {w3} {w2}",
+                f"{w1} {w4} ({w3}) {w2}",
+            ]
+            line = rng.choice(templates)
+            if rng.random() < 0.45:
+                line += CHEIKHEI_CHAR
+            line = vocab.repair_orthotactics(line)
+            if 3 <= len(line) <= 72:
+                drills.append(line)
+            continue
 
         line = " ".join(words[:7])
         if rng.random() < 0.30:
@@ -392,6 +545,7 @@ def build_ocr_corpus(
     target_val: int = 2000,
     rare_drill_ratio: float = 0.18,
     apun_unap_ratio: float = 0.09,
+    til_drill_ratio: float = 0.10,
     use_hf: bool = True,
     seed: int = 42,
 ) -> Tuple[Path, Path]:
@@ -418,17 +572,19 @@ def build_ocr_corpus(
     target_total = target_train + target_val
     drill_count = int(target_total * rare_drill_ratio)
     apun_count = int(target_total * apun_unap_ratio)
-    natural_limit = max(target_total - drill_count - apun_count, 500)
+    til_count = int(target_total * til_drill_ratio)
+    natural_limit = max(target_total - drill_count - apun_count - til_count, 500)
 
     natural_lines = _extract_lines_from_docs(raw_docs, vocab, limit=natural_limit * 2, seed=seed)
     rng.shuffle(natural_lines)
 
     # Top up with drills if offline or small corpus
-    needed_drills = max(drill_count, target_total - len(natural_lines) - apun_count)
+    needed_drills = max(drill_count, target_total - len(natural_lines) - apun_count - til_count)
     drills = generate_rare_orthographic_drills(vocab, count=needed_drills, seed=seed)
     apun_drills = generate_apun_unap_drills(vocab, count=apun_count, seed=seed + 1000) if apun_count > 0 else []
+    til_drills = generate_til_confusable_drills(vocab, count=til_count, seed=seed + 2000) if til_count > 0 else []
 
-    combined = list(dict.fromkeys(natural_lines[:natural_limit] + drills + apun_drills))
+    combined = list(dict.fromkeys(natural_lines[:natural_limit] + drills + apun_drills + til_drills))
     rng.shuffle(combined)
 
     val_lines = combined[:target_val]
@@ -440,9 +596,10 @@ def build_ocr_corpus(
     val_path.write_text("\n".join(val_lines), encoding="utf-8")
     cheikhei_pct = 100.0 * sum(1 for s in train_lines if CHEIKHEI_CHAR in s) / max(1, len(train_lines))
     apun_unap_pct = 100.0 * sum(1 for s in train_lines if (APUN_CHAR in s and UNAP_CHAR in s)) / max(1, len(train_lines))
+    til_lail_pct = 100.0 * sum(1 for s in train_lines if (TIL_CHAR + LAI_LONSUM_CHAR) in s) / max(1, len(train_lines))
     print(
         f"[corpus_builder] Wrote {len(train_lines)} train lines & {len(val_lines)} val lines to {out_dir} "
-        f"(Cheikhei={cheikhei_pct:.1f}%, Apun+Unap={apun_unap_pct:.1f}%)"
+        f"(Cheikhei={cheikhei_pct:.1f}%, Apun+Unap={apun_unap_pct:.1f}%, Til+LaiL={til_lail_pct:.1f}%)"
     )
     return train_path, val_path
 
@@ -454,6 +611,7 @@ def main() -> None:
     parser.add_argument("--target-val", type=int, default=2000)
     parser.add_argument("--rare-drill-ratio", type=float, default=0.18)
     parser.add_argument("--apun-unap-ratio", type=float, default=0.09)
+    parser.add_argument("--til-drill-ratio", type=float, default=0.10)
     parser.add_argument("--no-hf", action="store_true", help="Offline mode using built-in seeds + drills only.")
     args = parser.parse_args()
     build_ocr_corpus(
@@ -462,6 +620,7 @@ def main() -> None:
         target_val=args.target_val,
         rare_drill_ratio=args.rare_drill_ratio,
         apun_unap_ratio=args.apun_unap_ratio,
+        til_drill_ratio=args.til_drill_ratio,
         use_hf=not args.no_hf,
     )
 
