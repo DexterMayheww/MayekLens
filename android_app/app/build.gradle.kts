@@ -12,13 +12,14 @@ android {
         applicationId = "com.mayeklens.ocr"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.2.1"
+        versionCode = 5
+        versionName = "3.0.0-nano"
 
-        // Target Redmi Note 8 Pro (MediaTek Helio G90T ARM64) strictly to keep APK compact (~40-55 MB)
+        // Target ARM64 strictly & strip unused locale strings for ultra-compact APK (~10-11 MiB)
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+        resourceConfigurations += listOf("en")
     }
 
     buildTypes {
@@ -50,14 +51,18 @@ android {
         compose = true
     }
 
-    androidResources {
-        // Keep ONNX models uncompressed for instant mmap loading without RAM spikes on 6 GB devices
-        noCompress += listOf("onnx", "ort")
-    }
-
     packaging {
+        jniLibs {
+            // DEFLATE-compress libonnxruntime.so in APK (16.0 MiB -> ~5.5 MiB)
+            useLegacyPackaging = true
+        }
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "/META-INF/*.kotlin_module",
+            )
         }
     }
 }
@@ -91,8 +96,8 @@ dependencies {
     // Lightweight local settings & recent scan history
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
-    // Offline On-Device ONNX Runtime (INT8 MayekFormer-2D + PP-OCRv4 DBNet)
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
+    // Offline On-Device ONNX Runtime 1.17.3 (opset-17 Static QDQ INT8 + ARM64 XNNPACK, ~5.5 MiB compressed)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.17.3")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")

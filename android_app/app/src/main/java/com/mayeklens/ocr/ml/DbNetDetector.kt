@@ -785,14 +785,13 @@ class DbNetDetector(
             env: OrtEnvironment,
             assetPath: String = "models/dbnet_ppocrv4_int8.onnx",
         ): DbNetDetector {
-            val bytes = runCatching {
-                context.assets.open(assetPath).use { it.readBytes() }
-            }.getOrNull()
+            val modelPath = ModelAssetExtractor.extractOrNull(context, assetPath)
             val opts = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(2)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                runCatching { addXnnpack(mapOf("intra_op_num_threads" to "2")) }
             }
-            val session = bytes?.let { env.createSession(it, opts) }
+            val session = modelPath?.let { env.createSession(it, opts) }
             return DbNetDetector(env, session)
         }
     }

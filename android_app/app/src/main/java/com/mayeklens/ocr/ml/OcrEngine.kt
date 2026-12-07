@@ -94,20 +94,44 @@ class OcrEngine(private val appContext: Context) {
                 val useUltra = settings.decoderMode == DecoderMode.ULTRA_REFINE && rec.supportsUltraRefine
                 val rawLines = ArrayList<OcrLine>(oriented.boxes.size)
 
-                for (box in oriented.boxes) {
+                // Separate cached predictions from uncached crops so multi-line pages run width-bucketed batching
+                val predictionsByIdx = arrayOfNulls<MayekFormerRecognizer.LinePrediction>(oriented.boxes.size)
+                val uncachedIndices = ArrayList<Int>(oriented.boxes.size)
+                val uncachedCrops = ArrayList<Bitmap>(oriented.boxes.size)
+
+                for (i in oriented.boxes.indices) {
+                    val box = oriented.boxes[i]
                     val cached = oriented.cachedPredictions[box]?.takeIf { !useUltra || it.confidence >= 0.90f }
-                    val pred = if (cached != null) {
-                        cached
+                    if (cached != null) {
+                        predictionsByIdx[i] = cached
                     } else {
                         val crop = OrientationDetector.safeCrop(oriented.bitmap, box) ?: continue
-                        try {
-                            rec.recognizeLine(crop, useUltraRefine = useUltra)
-                        } finally {
-                            if (crop !== oriented.bitmap) crop.recycle()
+                        uncachedIndices.add(i)
+                        uncachedCrops.add(crop)
+                    }
+                }
+
+                try {
+                    if (!useUltra && uncachedCrops.size >= 3) {
+                        val batched = rec.recognizeLinesBatched(uncachedCrops, batchSize = 4)
+                        for (k in batched.indices) {
+                            predictionsByIdx[uncachedIndices[k]] = batched[k]
+                        }
+                    } else {
+                        for (k in uncachedCrops.indices) {
+                            predictionsByIdx[uncachedIndices[k]] = rec.recognizeLine(uncachedCrops[k], useUltraRefine = useUltra)
                         }
                     }
+                } finally {
+                    for (crop in uncachedCrops) {
+                        if (crop !== oriented.bitmap) crop.recycle()
+                    }
+                }
+
+                for (i in oriented.boxes.indices) {
+                    val pred = predictionsByIdx[i] ?: continue
                     if (pred.text.isNotBlank()) {
-                        rawLines.add(OcrLine(box, pred.text, pred.confidence))
+                        rawLines.add(OcrLine(oriented.boxes[i], pred.text, pred.confidence))
                     }
                 }
 
