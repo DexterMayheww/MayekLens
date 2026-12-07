@@ -160,8 +160,11 @@ def quantize_static_qdq(
     int8_path: Path,
     calib_inputs: Sequence[Dict[str, np.ndarray]],
     op_types: Sequence[str] = ("Conv", "MatMul", "Gemm"),
+    selective: bool = True,
+    use_percentile: bool = False,
 ) -> Path:
-    """Full-graph Static QDQ INT8 quantization with per-channel weights."""
+    """Static QDQ INT8 quantization with per-channel weights and optional sensitive-node protection."""
+    import onnx
     from onnxruntime.quantization import (
         CalibrationDataReader,
         CalibrationMethod,
@@ -180,11 +183,22 @@ def quantize_static_qdq(
 
     prep_path = fp32_path.with_suffix(".prep.onnx")
     try:
-        quant_pre_process(str(fp32_path), str(prep_path), skip_symbolic_shape=False)
+        quant_pre_process(str(fp32_path), str(prep_path), skip_symbolic_shape=True)
         src_path = prep_path
     except Exception:
         src_path = fp32_path
 
+    exclude_nodes: List[str] = []
+    if selective:
+        m_onnx = onnx.load(str(src_path))
+        for node in m_onnx.graph.node:
+            if node.op_type not in op_types:
+                continue
+            nm = node.name or ""
+            if any(k in nm for k in ("stage0", "qkv", "stage_b.2", "main_ctc", "route_logits")):
+                exclude_nodes.append(nm)
+
+    method = CalibrationMethod.Percentile if use_percentile else CalibrationMethod.MinMax
     quantize_static(
         model_input=str(src_path),
         model_output=str(int8_path),
@@ -194,8 +208,9 @@ def quantize_static_qdq(
         weight_type=QuantType.QInt8,
         per_channel=True,
         reduce_range=False,
-        calibrate_method=CalibrationMethod.MinMax,
+        calibrate_method=method,
         op_types_to_quantize=list(op_types),
+        nodes_to_exclude=exclude_nodes,
     )
     if prep_path.exists():
         prep_path.unlink()

@@ -1,9 +1,10 @@
 # Session Handoff — **MayekLens: HoD Technical Paper & Visual Showcase Sprint**
 
-**Last Updated:** 2026-12-03 (Phase 2.2 `v2.2.0` Shipped & Verified; Docs + `docs/metrics_archive.json` Synced for Paper Authoring)  
+**Last Updated:** 2026-12-08 (Phase 2.3 `MayekFormer-Nano-Rep` Empirical Compression & Speedup Study Completed + `docs/metrics_archive.json` Synced)  
 **Workspace:** `c:\Users\Renn\Documents\Projects\AI` (Standalone Git repo on `main`)  
 **GitHub Remote:** `https://github.com/DexterMayheww/MayekLens.git` (**Public**)  
-**Latest Shipped APK (Google Drive):** `/content/drive/MyDrive/MayekLens/releases/MayekLens-OCR-v2.2-arm64-v8a.apk` (`56.90 MiB`)
+**Latest Shipped APK (Google Drive):** `/content/drive/MyDrive/MayekLens/releases/MayekLens-OCR-v2.2.1-arm64-v8a.apk` (`56.90 MiB`)  
+**New Ultra-Compact Prototype (Google Drive):** `/content/drive/MyDrive/MayekLens/releases/mobile_onnx_nano192/` (`mayekformer_nano_int8_tight.onnx` **`3.22 MiB`**, `9.42×` smaller; `mayekformer_nano_int8_static.onnx` **`2.35 MiB`**, `12.89×` smaller; `mayekformer_nano_fp16.onnx` `3.83 MiB`; `mayekformer_nano_fp32.onnx` `7.57 MiB`)
 
 ---
 
@@ -37,6 +38,7 @@ Before writing/rendering the final artifact, ask the user 2 brief clarifying que
   - `onnx_parity_v21` & `onnx_parity_v22`: All 5 dynamic width buckets (`128, 256, 384, 512, 768`) + `refine` cosine sim, FP32 max error (`< 1.3e-5`), CPU ms, file sizes (`262.45 -> 64.90 -> 30.31 MiB`), and `val_parity` (`100.00%` exact string agreement, `cer_delta = 0.0`, `99.84%` CharAcc on 250 samples).
   - `mobile_pipeline_ab_scenarios`: `v2.1.0` vs `v2.1.1` vs `v2.2.0` across `Dark #000000`, `Dark #121212`, `Light #FFFFFF`, and `MV Yellow Subtitle` (`83.10% -> 100.00%` CharAcc; `45.61% -> 0.00%` DiacER).
   - `v22_verification_summary`: `47/47 pytest`, `99.65%` zero-regression on `synth_phase1/val`, `0.00%` DiacER on Noto `Apun+Unap` minimal pairs, `20.4%` latency speedup from dynamic mult-of-32 widths (`298.4 -> 237.6 ms`), and real clipping scores (`NotoSans1.jpeg: 99.93%`, `Newspaper1.jpeg: 99.52%`, `Newspaper2.jpeg: 99.30%` across `59` lines = `2` banners + `19/19/19` 3 columns).
+  - `nano_rep_192_empirical_benchmark`: Full 18-epoch teacher-student distillation (`v2.2.1` -> `MayekFormer-Nano-Rep-192`, `54/54 pytest`, `1.967M` fused params, `0.286 GMACs` = `28.8×` fewer MACs, Rep-fusion `max_err = 1.335e-5`, `3.22 MiB` Tight Selective Static INT8 = `9.42×` smaller at `99.26%` / `99.35%` FP32 on 2,500 val, `2.35 MiB` full static = `12.89×` smaller, `28.96×` CPU speedup `319.7 -> 11.04 ms/line`, `180.3×` GPU FP16 `B=16` speedup `1.774 ms/line`, `58.0%` Orthotactic-FSM early-exit rate with `0.00%` accuracy drop, and real clippings `Newspaper2.jpeg` 59 lines in `0.93s` FP32 / `1.48s` INT8 vs `20.39s` for `v2.2.1`).
 
 ### B. Technical Source Documents (Local)
 - `docs/ARCHITECTURE_AND_PHASE0_BLUEPRINT.md` — First-principles architecture specification, full 56-char Meetei Mayek Unicode tables (`U+ABC0–U+ABFF`), 3-slot factorization, `MayekAxialMixer` (`3×3` + `3×1` + `1×5` DWConv + Anisotropic 2D-RoPE), `SoftBandVerticalRouter` + TriBand Cross-Gating, `OrthoRefine-2D`, multi-task loss formulation, ArUco 56-char A4 handwriting sheet pipeline, and Stage 1–3 Dual-Head EMA plan.
