@@ -1085,5 +1085,60 @@
         "nano_int8_mean_conf": 0.9933
       }
     }
+  },
+  "nano_rep_256_and_v3_apk_study": {
+    "date": "2026-12-08",
+    "nano256_checkpoint": "/content/drive/MyDrive/MayekLens/checkpoints/nano_rep_256/best.pt",
+    "nano256_complexity": {
+      "unfused_train_params_m": 6.85,
+      "fused_deploy_params": 3754282,
+      "fused_deploy_params_m": 3.754,
+      "gmacs_w384": 0.5992,
+      "tight_int8_raw_mib": 5.714,
+      "tight_int8_comp_mib": 4.96,
+      "best_20ep_char_acc": 0.9931,
+      "best_20ep_diac_er": 0.008,
+      "best_20ep_early_exit_acc": 0.993,
+      "best_20ep_early_exit_rate": 0.669
+    },
+    "dbnet_real_int8_op17": {
+      "orig_raw_mib": 2.358,
+      "orig_comp_mib": 2.127,
+      "real_int8_raw_mib": 0.888,
+      "real_int8_comp_mib": 0.654,
+      "compression_x": 3.25,
+      "clippings_boxes": {"NotoSans1.jpeg": 6, "Newspaper1.jpeg": 19, "Newspaper2.jpeg": 60}
+    },
+    "by_domain_2500val_v221_vs_nano192_vs_nano256": {
+      "clean_print": {"n": 254, "v221_acc": 0.99973, "nano192_acc": 0.99933, "nano256_acc": 0.9996, "nano192_diac_er": 0.0005, "nano256_diac_er": 0.0},
+      "textbook_photo": {"n": 541, "v221_acc": 0.99944, "nano192_acc": 0.99681, "nano256_acc": 0.99674, "nano192_diac_er": 0.00489, "nano256_diac_er": 0.00283},
+      "signboard_wild": {"n": 381, "v221_acc": 0.99887, "nano192_acc": 0.99633, "nano256_acc": 0.99548, "nano192_diac_er": 0.00447, "nano256_diac_er": 0.00482},
+      "newsprint": {"n": 731, "v221_acc": 0.99632, "nano192_acc": 0.98994, "nano256_acc": 0.98915, "nano192_diac_er": 0.01358, "nano256_diac_er": 0.01394},
+      "mv_subtitle": {"n": 593, "v221_acc": 0.99779, "nano192_acc": 0.99053, "nano256_acc": 0.99029, "nano192_diac_er": 0.00912, "nano256_diac_er": 0.01117}
+    },
+    "nano256_real_clippings": {
+      "NotoSans1.jpeg": {"lines": 6, "nano256_int8_ms": 171.3, "char_agreement_vs_v221": 1.0, "sample_line0": "ꯑꯩꯈꯣꯏ ꯍꯧꯖꯤꯛ ꯁ꯭ꯀꯨꯜ/ꯃꯍꯩ ꯇꯝꯐꯝꯁꯪꯁꯤꯡꯗ"},
+      "Newspaper1.jpeg": {"lines": 19, "nano256_int8_ms": 560.3, "char_agreement_vs_v221": 0.97942, "sample_line0": "ꯂꯗꯥꯈꯞ ꯔꯤꯛꯇꯔ ꯁ꯭ꯀꯦꯜ"},
+      "Newspaper2.jpeg": {"lines": 60, "nano256_int8_ms": 1970.3, "char_agreement_vs_v221": 0.97855, "sample_line0": "ꯑꯣꯚꯔꯑꯣꯜ ꯇꯤꯝ ꯆꯦꯝꯄꯤꯌꯟꯒꯤ ꯇꯥꯏꯇꯜ"}
+    },
+    "android_v3_apks": {
+      "v221_baseline_apk_mib": 56.9,
+      "v30_nano192_apk_mib": 10.5,
+      "v30_nano192_shrink_x": 5.42,
+      "v30_nano192_models_comp_mib": 3.39,
+      "v30_nano192_models_shrink_x": 11.06,
+      "v30_nano192_drive_path": "/content/drive/MyDrive/MayekLens/releases/MayekLens-OCR-v3.0-nano192-arm64-v8a.apk",
+      "v30_nano256_apk_mib": 12.73,
+      "v30_nano256_shrink_x": 4.47,
+      "v30_nano256_drive_path": "/content/drive/MyDrive/MayekLens/releases/MayekLens-OCR-v3.0-nano256-arm64-v8a.apk",
+      "apk_breakdown_v30_nano192_mib": {
+        "libonnxruntime_so_comp": 5.29,
+        "mayekformer_nano_int8_comp": 2.73,
+        "classes_dex_comp": 1.28,
+        "dbnet_ppocrv4_int8_comp": 0.66,
+        "libonnxruntime4j_jni_comp": 0.23,
+        "resources_arsc": 0.07
+      }
+    }
   }
 }

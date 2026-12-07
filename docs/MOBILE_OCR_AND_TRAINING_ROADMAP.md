@@ -101,6 +101,25 @@ Distilled for 18 epochs (`39,970` train / `2,500` val, 4 fonts, 5 domains) from 
 | **`Nano-Rep-192` Full Static INT8 (PTQ)** | `1.967M` | **`2.351`** (**`12.89×`↓**) | `0.286 GMACs` | `97.55%` (250-val) | `2.42%` | `14.68 ms` (x86 CPU `B=1`) | `21.78×` (x86 CPU) |
 | **`Nano-Rep-192` Early-Exit (`58.0%` exit)** | `1.967M` (`1.0M` Stg A) | `2.378` (split) | **`0.214 GMACs`** (Stg A) | **`99.35%`** (`0.00%` drop) | `0.79%` | Conditional Stage B on `42%` lines | `~1.3×` fewer avg MACs |
 | **`Nano-Rep-192` GPU FP16 (`B=16`, T4)** | `1.967M` | **`3.833`** (FP16) | `0.286 GMACs` | `99.14%` (250-val) | `0.89%` | **`1.774 ms`** (GPU `B=16`) | **`180.3×`** vs CPU |
+| **`Nano-Rep-256` Tight Selective INT8** | `3.754M` (`4.5×`↓) | `5.714` (`4.96` comp) | `0.599 GMACs` (`13.8×`↓) | **`99.31%`** (`66.9%` exit) | `0.80%` | `171 ms` (`NotoSans1`, `100%` exact) | **`10.4×–17.6×`** (CPU) |
+
+**5-Domain Breakdown Across All 2,500 Multi-Font Validation Lines (`v2.2.1` vs `Nano-192` vs `Nano-256`):**
+
+| Visual Domain (`n`) | `v2.2.1` (`30.3 MiB`) | `Nano-192` (`3.2 MiB`) | `Nano-256` (`5.7 MiB`) | `Nano-256` DiacER |
+| :--- | :---: | :---: | :---: | :---: |
+| `clean_print` (`254`) | `99.97%` | **`99.93%`** | **`99.96%`** | **`0.00%`** |
+| `textbook_photo` (`541`) | `99.94%` | **`99.68%`** | **`99.67%`** | **`0.28%`** |
+| `signboard_wild` (`381`) | `99.89%` | **`99.63%`** | **`99.55%`** | `0.48%` |
+| `newsprint` (`731`) | `99.63%` | `98.99%` | `98.92%` | `1.39%` |
+| `mv_subtitle` (`593`) | `99.78%` | `99.05%` | `99.03%` | `1.12%` |
+
+**Ultra-Compact Offline Android Release APKs (`v2.2.1` `56.90 MiB` → `v3.0-nano` `10.50 MiB`):**
+
+| APK Artifact (`arm64-v8a`, 100% Offline) | Total APK | Shrink vs `v2.2.1` | Bundled Models (Comp) | Native Runtime (Comp) | Key Upgrades |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `MayekLens-OCR-v2.2.1-arm64-v8a.apk` | `56.90 MiB` | `1.00×` | `37.50 MiB` (`noCompress`) | `17.59 MiB` (uncomp ORT 1.19) | Baseline `MayekFormer-2D` |
+| **`MayekLens-OCR-v3.0-nano192-arm64-v8a.apk`** | **`10.50 MiB`** | **`5.42×`↓ (`-46.4 MiB`)** | **`3.39 MiB`** (**`11.06×`↓**) | **`5.52 MiB`** (ORT 1.17.3 + `useLegacyPackaging`) | `Nano-192` Tight INT8 (`2.73 MiB`) + `DBNet` Real INT8 (`0.66 MiB`) + XNNPACK + `O(N)` dark-mode + `B=4` batching + mmap extractor |
+| **`MayekLens-OCR-v3.0-nano256-arm64-v8a.apk`** | **`12.73 MiB`** | **`4.47×`↓ (`-44.2 MiB`)** | **`5.62 MiB`** (`6.67×`↓) | **`5.52 MiB`** | `Nano-256` Tight INT8 (`4.96 MiB`, `100.0%` exact `NotoSans1`, `0.00%` clean DiacER) |
 
 **Real-World Field Clippings Head-to-Head (`v2.2.1` `30.31 MiB` vs `Nano-Rep-192` `3.22 MiB` Tight INT8 / `7.57 MiB` FP32 on 2-Core CPU):**
 
@@ -129,4 +148,6 @@ Distilled for 18 epochs (`39,970` train / `2,500` val, 4 fonts, 5 domains) from 
 4. **Empirical Compression & Speedup Findings (`Phase 2.3` `MayekFormer-Nano-Rep` Study):**
    - **Why `v2.2` INT8 was `30.31 MiB` and slower than FP32 on CPU:** Dynamic `MatMul`/`Gemm`-only quantization left `4.79M` Conv weights (`19.2 MiB`, 63% of file size) in FP32 and inserted runtime `DynamicQuantizeLinear` nodes. Replacing the heavy ResNet stem + 6 layers of `4×W'` 2D attention with `RepMobileStem` + `EarlyTriBandRouter` (`4×W' -> W'`) + `O(W')` `Rep1DMixerBlock` cut compute **`28.8×`** (`8.25 -> 0.286 GMACs`) and latency **`28.96×`** on CPU (`319.7 -> 11.04 ms/line`).
    - **Selective Percentile Static QDQ INT8 beats naive full-graph MinMax PTQ:** Naive MinMax quantization of all nodes (`2.35 MiB`, `12.89×` smaller) dropped 250-val accuracy `99.14% -> 97.55%` due to outlier clipping in `stage0`, `Global1DRoPEAttn`, `route_logits`, and `main_ctc`. Protecting just those **9 sensitive nodes** with Percentile calibration recovered **`99.26%` on 2,500 val** (`-0.10%` PTQ delta vs FP32) at **`3.22 MiB` (`9.42×` smaller)**—and `nano_rep_256` (`~3.1M` params) + QAT is the clean path to close the final `0.45%` student-teacher gap (`99.35%` vs `99.81%`).
-   - **Horizontal strip packing vs width-bucketed mini-batching:** Cross-domain horizontal strip packing degrades accuracy (`97.55% -> 90.48%`) whenever `IBN2d`, `SqueezeExcite1D`, or `Global1DRoPEAttn` pool across heterogeneous lines (dark UI + light newsprint + yellow MV) on one canvas. Width-bucketed mini-batching (`B=8–16`) preserves **100% per-line isolation (`0.00%` accuracy drop)** and reaches **`1.774 ms/line` (`180.3×` vs `v2.2.1` CPU)** on FP16 GPU/accelerator hardware.
+   - **Horizontal strip packing vs width-bucketed mini-batching:** Cross-domain horizontal strip packing degrades accuracy (`97.55% -> 90.48%`) whenever `IBN2d`, `SqueezeExcite1D`, or `Global1DRoPEAttn` pool across heterogeneous lines (dark UI + light newsprint + yellow MV) on one canvas. Width-bucketed mini-batching (`B=4–16`, now live in `MayekFormerRecognizer.kt` + `OcrEngine.kt`) preserves **100% per-line isolation (`0.00%` accuracy drop)** and reaches **`1.774 ms/line` (`180.3×` vs `v2.2.1` CPU)** on FP16 GPU/accelerator hardware.
+   - **Android APK Shrinking Anatomy (`56.90 -> 10.50 MiB`):** Auditing the `v2.2.1` APK revealed `17.59 MiB` of uncompressed `libonnxruntime.so` (AGP `useLegacyPackaging=false`), `37.50 MiB` of uncompressed models (`noCompress`), and `dbnet_ppocrv4_int8.onnx` (`2.36 MiB`) still storing unfolded FP32 `Constant` + `BatchNormalization` ops. Enabling `useLegacyPackaging = true` + `ORT 1.17.3` (`17.59 -> 5.52 MiB`), opset-17 Static INT8 folding on DBNet (`2.36 -> 0.66 MiB` comp), `Nano-192` Tight INT8 (`35.18 -> 2.73 MiB` comp), `resourceConfigurations += "en"`, and `ModelAssetExtractor` (`filesDir` mmap) slashed the standalone offline APK to **`10.50 MiB` (`5.42×` smaller; models `11.06×` smaller)**. Reaching a `<7 MiB` APK requires compiling a custom minimal-op `libonnxruntime.so` (`--minimal_build extended --include_ops_by_config`, shrinking `5.29 -> ~1.3 MiB`).
+   - **Why `Nano-192` (`99.35%`) matched `Nano-256` (`99.31%`):** 5-domain evaluation proved both models hit `99.6%–99.96%` on `clean_print`/`textbook_photo`/`signboard_wild`, with the remaining `~0.6%` gap concentrated identically in `newsprint`/`mv_subtitle` — showing a 40K fixed-data ceiling (vs `v2.2.1`'s ~144K cumulative renders) rather than model capacity.

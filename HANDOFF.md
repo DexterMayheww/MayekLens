@@ -3,8 +3,10 @@
 **Last Updated:** 2026-12-08 (Phase 2.3 `MayekFormer-Nano-Rep` Empirical Compression & Speedup Study Completed + `docs/metrics_archive.json` Synced)  
 **Workspace:** `c:\Users\Renn\Documents\Projects\AI` (Standalone Git repo on `main`)  
 **GitHub Remote:** `https://github.com/DexterMayheww/MayekLens.git` (**Public**)  
-**Latest Shipped APK (Google Drive):** `/content/drive/MyDrive/MayekLens/releases/MayekLens-OCR-v2.2.1-arm64-v8a.apk` (`56.90 MiB`)  
-**New Ultra-Compact Prototype (Google Drive):** `/content/drive/MyDrive/MayekLens/releases/mobile_onnx_nano192/` (`mayekformer_nano_int8_tight.onnx` **`3.22 MiB`**, `9.42×` smaller; `mayekformer_nano_int8_static.onnx` **`2.35 MiB`**, `12.89×` smaller; `mayekformer_nano_fp16.onnx` `3.83 MiB`; `mayekformer_nano_fp32.onnx` `7.57 MiB`)
+**Latest Shipped Full APK (Google Drive):** `/content/drive/MyDrive/MayekLens/releases/MayekLens-OCR-v2.2.1-arm64-v8a.apk` (`56.90 MiB`)  
+**New Ultra-Compact v3.0-Nano APKs (Google Drive):**
+- `/content/drive/MyDrive/MayekLens/releases/MayekLens-OCR-v3.0-nano192-arm64-v8a.apk` (**`10.50 MiB`**, **`5.42×` smaller**, models **`3.39 MiB` / `11.06×` smaller**, `15–22×` faster CPU, `99.35%` val)
+- `/content/drive/MyDrive/MayekLens/releases/MayekLens-OCR-v3.0-nano256-arm64-v8a.apk` (**`12.73 MiB`**, **`4.47×` smaller**, `100.00%` exact on `NotoSans1.jpeg`, `0.00%` clean DiacER)
 
 ---
 
