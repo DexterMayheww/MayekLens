@@ -229,6 +229,8 @@ def train_distill(
     vocab = MeeteiMayekVocab()
     nano_cfg = MayekNanoConfig.from_dict(cfg, preset=preset)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
     use_amp, amp_dtype, use_scaler = detect_amp_settings(device)
 
     gpu_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"

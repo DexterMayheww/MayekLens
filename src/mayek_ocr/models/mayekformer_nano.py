@@ -618,6 +618,7 @@ class MayekNanoConfig:
     img_height: int = 64
     d_model: int = 192
     stem_channels: Tuple[int, int, int, int] = (32, 64, 128, 192)
+    axial_2d_layers: int = 1
     stage_a_layers: int = 3
     stage_b_rep_layers: int = 2
     use_global_attn: bool = True
@@ -636,6 +637,7 @@ class MayekNanoConfig:
             for k in (
                 "d_model",
                 "stem_channels",
+                "axial_2d_layers",
                 "stage_a_layers",
                 "stage_b_rep_layers",
                 "use_global_attn",
@@ -651,6 +653,7 @@ class MayekNanoConfig:
             img_height=int(m.get("img_height", 64)),
             d_model=int(m.get("d_model", 192)),
             stem_channels=tuple(int(x) for x in m.get("stem_channels", (32, 64, 128, 192))),
+            axial_2d_layers=int(m.get("axial_2d_layers", 1)),
             stage_a_layers=int(m.get("stage_a_layers", 3)),
             stage_b_rep_layers=int(m.get("stage_b_rep_layers", 2)),
             use_global_attn=bool(m.get("use_global_attn", True)),
@@ -664,7 +667,7 @@ class MayekNanoConfig:
 
 
 class MayekFormerNanoRep(nn.Module):
-    """Ultra-compact (~1.9M fused params, ~0.27 GMACs) script-native Meetei Mayek OCR model."""
+    """Ultra-compact (~1.9M-3.5M fused params) script-native Meetei Mayek OCR model."""
 
     def __init__(self, config: MayekNanoConfig, vocab: MeeteiMayekVocab) -> None:
         super().__init__()
@@ -673,9 +676,19 @@ class MayekFormerNanoRep(nn.Module):
         self.is_fused = False
 
         self.stem = RepMobileStem(in_channels=config.in_channels, dims=config.stem_channels)
-        self.axial_2d = RepOrthographicAxialBlock2D(
-            d_model=config.d_model, ffn_mult=2.0, dropout=config.dropout
-        )
+        if config.axial_2d_layers == 1:
+            self.axial_2d: nn.Module = RepOrthographicAxialBlock2D(
+                d_model=config.d_model, ffn_mult=2.0, dropout=config.dropout
+            )
+        else:
+            self.axial_2d = nn.Sequential(
+                *[
+                    RepOrthographicAxialBlock2D(
+                        d_model=config.d_model, ffn_mult=2.0, dropout=config.dropout
+                    )
+                    for _ in range(config.axial_2d_layers)
+                ]
+            )
         self.triband = EarlyTriBandRouter(d_model=config.d_model)
 
         # Stage A: Fast path (~196 MMACs) ending at Early-Exit CTC Head
@@ -789,7 +802,11 @@ class MayekFormerNanoRep(nn.Module):
         """Collapse all multi-branch Rep blocks algebraically into single deploy convs."""
         self.eval()
         self.stem.fuse_for_deploy()
-        self.axial_2d.fuse_for_deploy()
+        if isinstance(self.axial_2d, nn.Sequential):
+            for blk in self.axial_2d:
+                blk.fuse_for_deploy()
+        else:
+            self.axial_2d.fuse_for_deploy()
         self.triband.fuse_for_deploy(strip_aux=strip_training_heads)
         for blk in self.stage_a:
             blk.fuse_for_deploy()

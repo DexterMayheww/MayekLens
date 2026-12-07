@@ -54,18 +54,19 @@ presets:
     num_workers: 2
 
   nano_rep_256:
-    description: "High-capacity backup (~3.1M fused, ~3.2 MiB Static INT8, ~0.44 GMACs) for handwriting headroom"
+    description: "Zero-gap high-accuracy mobile model (~3.5M fused, ~3.0 MiB compressed INT8, ~0.58 GMACs) targeting >=99.7% CharAcc"
     d_model: 256
     stem_channels: [32, 64, 128, 256]
+    axial_2d_layers: 2
     stage_a_layers: 3
     stage_b_rep_layers: 2
     use_global_attn: true
     attn_heads: 4
     ffn_mult: 2.5
-    batch_size: 64
-    epochs: 18
-    lr: 1.0e-3
-    min_lr: 2.0e-5
+    batch_size: 96
+    epochs: 20
+    lr: 1.2e-3
+    min_lr: 1.5e-5
     weight_decay: 0.015
     warmup_ratio: 0.06
     grad_clip: 1.5
