@@ -1,0 +1,72 @@
+# MayekFormer-Nano-Rep Configuration
+# Script-native ultra-compact Meetei Mayek OCR (~1.9M-3.1M fused params, ~2-3 MiB Static INT8)
+# Trained via multi-level knowledge distillation from MayekFormer-2D v2.2 teacher.
+
+storage:
+  drive_root: "/content/drive/MyDrive/MayekLens"
+  work_root: "/content/work"
+  checkpoint_dir: "/content/drive/MyDrive/MayekLens/checkpoints"
+
+model:
+  in_channels: 3
+  img_height: 64
+  width_buckets: [128, 256, 384, 512, 768]
+  d_model: 192
+  stem_channels: [32, 64, 128, 192]
+  stage_a_layers: 3
+  stage_b_rep_layers: 2
+  use_global_attn: true
+  attn_heads: 4
+  ffn_mult: 2.5
+  dropout: 0.05
+  num_domains: 8
+  teacher_d_model: 384
+  max_w_frames: 384
+
+distillation:
+  w_ctc_main: 1.0
+  w_ctc_early: 0.40
+  w_kd_main: 1.50
+  w_kd_early: 0.60
+  w_feat_align: 0.50
+  w_slots: 0.25
+  w_grl: 0.20
+  kd_temperature: 2.0
+  grl_max_lambda: 0.15
+
+presets:
+  nano_rep_192:
+    description: "Primary 10x-smaller (~1.9M fused, ~2.0 MiB Static INT8, ~0.27 GMACs) student distilled from v2.2"
+    d_model: 192
+    stem_channels: [32, 64, 128, 192]
+    stage_a_layers: 3
+    stage_b_rep_layers: 2
+    use_global_attn: true
+    attn_heads: 4
+    ffn_mult: 2.5
+    batch_size: 64
+    epochs: 18
+    lr: 1.2e-3
+    min_lr: 2.0e-5
+    weight_decay: 0.015
+    warmup_ratio: 0.06
+    grad_clip: 1.5
+    num_workers: 2
+
+  nano_rep_256:
+    description: "High-capacity backup (~3.1M fused, ~3.2 MiB Static INT8, ~0.44 GMACs) for handwriting headroom"
+    d_model: 256
+    stem_channels: [32, 64, 128, 256]
+    stage_a_layers: 3
+    stage_b_rep_layers: 2
+    use_global_attn: true
+    attn_heads: 4
+    ffn_mult: 2.5
+    batch_size: 64
+    epochs: 18
+    lr: 1.0e-3
+    min_lr: 2.0e-5
+    weight_decay: 0.015
+    warmup_ratio: 0.06
+    grad_clip: 1.5
+    num_workers: 2
